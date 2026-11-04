@@ -198,6 +198,7 @@ export interface RootOptions {
   layoutIds?: () => number[];
   onHostClosed?: () => void;
   keyEventTypes?: boolean;
+  focusClick?: boolean;
   devtools?: boolean;
   cwd?: string;
   tty?: string;
@@ -247,6 +248,7 @@ export interface PixelRoot {
   stopProfile(): Promise<string | null>;
   setRender(settings: RenderSettings): void;
   setLogFile(path: string | null): void;
+  setFocusClick(enabled: boolean): void;
   highlightTransmits(): boolean;
   // nudge resize is a ridiculous api
   nudgeResize(): void;
@@ -393,6 +395,7 @@ export function createEngineRoot(options: EngineRootOptions, platform: RootPlatf
   const info = JSON.parse(bridge.engine.info()) as EngineInfo;
   applyColors(info.colors);
   bridge.engine.setKeyEventTypes(!!options.keyEventTypes);
+  if (options.focusClick !== undefined) bridge.engine.setFocusClick(options.focusClick);
   const queryLayout = (ids?: number[]) => {
     if (ids?.length === 0) return;
     bridge.push(APP_VIEW, { op: "queryLayout", ids });
@@ -914,6 +917,10 @@ export function createEngineRoot(options: EngineRootOptions, platform: RootPlatf
     },
     setLogFile(path: string | null) {
       bridge.push(APP_VIEW, { op: "setLogFile", path });
+      bridge.flush();
+    },
+    setFocusClick(enabled: boolean) {
+      bridge.push(APP_VIEW, { op: "setFocusClick", on: enabled });
       bridge.flush();
     },
     highlightTransmits() {
