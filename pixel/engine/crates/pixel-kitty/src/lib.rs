@@ -3,21 +3,48 @@ use std::time::{Duration, Instant};
 
 use pixel_raster::Canvas;
 
+#[cfg(unix)]
 mod herdr;
+#[cfg(not(unix))]
+mod herdr {
+    pub(crate) enum Herdr {}
+
+    impl Herdr {
+        pub(crate) fn open(_: &super::HerdrTarget, _: u64) -> Option<Self> { None }
+        pub(crate) fn cell(&self) -> (u32, u32) { match *self {} }
+        pub(crate) fn present(&mut self, _: &super::Canvas) -> std::io::Result<usize> { match *self {} }
+    }
+}
 mod host;
 mod kitty;
 pub mod native;
 mod payload;
 mod present;
 mod screen_model;
+#[cfg(unix)]
 mod shm_pool;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod transport_tests;
 mod wrapper;
 
-pub use herdr::HerdrTarget;
 pub use kitty::kitty_transmit;
 pub use wrapper::Wrapper;
+
+#[derive(Clone, Debug)]
+pub struct HerdrTarget {
+    pub pane: String,
+    pub socket: String,
+}
+
+impl HerdrTarget {
+    pub fn from_env(env: &dyn Vars) -> Option<Self> {
+        if !cfg!(unix) { return None; }
+        Some(Self {
+            pane: env.var("HERDR_PANE_ID")?,
+            socket: env.var("HERDR_SOCKET_PATH")?,
+        })
+    }
+}
 
 use kitty::Placement;
 use payload::Payloads;
@@ -101,6 +128,7 @@ pub struct Kitty {
     force_tiles: Option<bool>,
     present_at: Option<Instant>,
     ready_at: Option<Instant>,
+    #[cfg(unix)]
     shm_pool: Option<shm_pool::ShmPool>,
     overlay: present::Overlay,
     flashes: present::Flashes,
@@ -138,6 +166,7 @@ impl Kitty {
         kitty.cell = tty.cell();
         kitty.connect_herdr();
         match host {
+            Some(_) if !cfg!(unix) => return Err(io::Error::from(io::ErrorKind::Unsupported)),
             Some(Host { embedded: true, transport, image_id, .. }) => {
                 kitty.hosted = true;
                 kitty.embedded = true;
@@ -200,6 +229,7 @@ impl Kitty {
             force_tiles: None,
             present_at: None,
             ready_at: None,
+            #[cfg(unix)]
             shm_pool: None,
             overlay: present::Overlay::default(),
             flashes: present::Flashes::default(),
@@ -268,6 +298,7 @@ impl Kitty {
     }
 
     fn probe_transport(&mut self, tty: &mut dyn Tty, env: &dyn Vars) -> io::Result<FrameTransport> {
+        if !cfg!(unix) { return Ok(FrameTransport::Inline); }
         if let Some(forced) = env
             .var("TERMINAL_BROWSER_FRAMES")
             .and_then(|value| match value.trim() {
@@ -354,6 +385,7 @@ impl Kitty {
         reply
     }
 
+    #[cfg(unix)]
     fn probe_shared_memory(&mut self, tty: &mut dyn Tty) -> io::Result<Option<bool>> {
         let name = self.shm_probe_name();
         if write_shm(&name, &[0, 0, 0, 255]).is_err() {
@@ -363,6 +395,9 @@ impl Kitty {
         let _ = rustix::shm::unlink(&name);
         reply
     }
+
+    #[cfg(not(unix))]
+    fn probe_shared_memory(&mut self, _: &mut dyn Tty) -> io::Result<Option<bool>> { Ok(Some(false)) }
 
     fn ask_medium(
         &mut self,
@@ -392,7 +427,7 @@ impl Kitty {
         if self
             .frame_files
             .first()
-            .is_none_or(|file| file.len != data.len())
+            .is_none_or(|file| file.len() != data.len())
         {
             self.frame_files.clear();
             let generation = self.frame_seq;
@@ -406,7 +441,7 @@ impl Kitty {
         self.frame_seq += 1;
         let file = &mut self.frame_files[index];
         file.write(data);
-        let name = file.path.to_string_lossy().into_owned();
+        let name = file.path().to_string_lossy().into_owned();
         if let Some(model) = self.watched_screen() {
             model.remember_payload(&name, data);
         }
@@ -725,6 +760,7 @@ fn gate_config() -> &'static GateConfig {
     })
 }
 
+#[cfg(unix)]
 #[allow(unsafe_code)]
 fn unread_output_of(output: &Output) -> Option<usize> {
     use rustix::fd::AsRawFd as _;
@@ -734,6 +770,9 @@ fn unread_output_of(output: &Output) -> Option<usize> {
     let rc = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut count) };
     (rc == 0).then(|| count.max(0) as usize)
 }
+
+#[cfg(not(unix))]
+fn unread_output_of(_: &Output) -> Option<usize> { None }
 
 const HERDR_RETRY_MIN: Duration = Duration::from_secs(1);
 const HERDR_RETRY_MAX: Duration = Duration::from_secs(10);
@@ -818,6 +857,7 @@ fn parse_probe_reply(buf: &[u8], needle: &[u8]) -> Option<(bool, std::ops::Range
     Some((body.starts_with(b"OK"), start..at + needle.len() + end))
 }
 
+#[cfg(unix)]
 #[allow(unsafe_code)]
 pub(crate) struct FrameFile {
     path: std::path::PathBuf,
@@ -826,9 +866,11 @@ pub(crate) struct FrameFile {
 }
 
 // SAFETY: the mapping is owned by this value alone, so moving it to another thread is fine.
+#[cfg(unix)]
 #[allow(unsafe_code)]
 unsafe impl Send for FrameFile {}
 
+#[cfg(unix)]
 #[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 impl FrameFile {
     pub(crate) fn create(path: std::path::PathBuf, len: usize) -> io::Result<Self> {
@@ -887,6 +929,7 @@ impl FrameFile {
     }
 }
 
+#[cfg(unix)]
 #[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 impl Drop for FrameFile {
     fn drop(&mut self) {
@@ -897,12 +940,27 @@ impl Drop for FrameFile {
     }
 }
 
+#[cfg(not(unix))]
+pub(crate) enum FrameFile {}
+
+#[cfg(not(unix))]
+impl FrameFile {
+    pub(crate) fn create(_: std::path::PathBuf, _: usize) -> io::Result<Self> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+    pub(crate) fn write(&mut self, _: &[u8]) { match *self {} }
+    pub(crate) fn len(&self) -> usize { match *self {} }
+    pub(crate) fn path(&self) -> &std::path::Path { match *self {} }
+}
+
+#[cfg(unix)]
 pub(crate) fn write_shm(name: &str, data: &[u8]) -> io::Result<()> {
     let fd = open_shm(name, data.len())?;
     fill_shm(&fd, data.len(), |out| out.copy_from_slice(data))
 }
 
 
+#[cfg(unix)]
 fn open_shm(name: &str, len: usize) -> io::Result<rustix::fd::OwnedFd> {
     let fd = rustix::shm::open(
         name,
@@ -913,6 +971,7 @@ fn open_shm(name: &str, len: usize) -> io::Result<rustix::fd::OwnedFd> {
     Ok(fd)
 }
 
+#[cfg(unix)]
 #[allow(unsafe_code)]
 fn fill_shm(fd: &rustix::fd::OwnedFd, len: usize, fill: impl FnOnce(&mut [u8])) -> io::Result<()> {
     unsafe {
@@ -978,6 +1037,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_frame_file_is_rewritten_in_place_and_removed_on_drop() {
         let path = std::env::temp_dir().join(format!("tb-frametest-{}.rgba", std::process::id()));

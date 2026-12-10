@@ -4,26 +4,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pixel_raster::Canvas;
-use crate::FrameFile;
+use crate::{FrameFile, HerdrTarget};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(12);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 const SLOTS: u64 = 3;
-
-#[derive(Clone, Debug)]
-pub struct HerdrTarget {
-    pub pane: String,
-    pub socket: String,
-}
-
-impl HerdrTarget {
-    pub fn from_env(env: &dyn crate::Vars) -> Option<Self> {
-        Some(Self {
-            pane: env.var("HERDR_PANE_ID")?,
-            socket: env.var("HERDR_SOCKET_PATH")?,
-        })
-    }
-}
 
 pub(crate) struct Herdr {
     frames: BufReader<UnixStream>,
