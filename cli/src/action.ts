@@ -45,9 +45,13 @@ export function agentBrowserPath(): string {
     return override;
   }
   if (DIST_ROOT) {
-    const shipped = path.join(DIST_ROOT, "agent-browser", "bin", "agent-browser");
+    const executable = process.platform === "win32" ? "agent-browser.exe" : "agent-browser";
+    const shipped = path.join(DIST_ROOT, "agent-browser", "bin", executable);
     if (fs.existsSync(shipped)) return shipped;
     throw new Error(`missing ${shipped} — the release is incomplete`);
+  }
+  if (process.platform === "win32") {
+    throw new Error("set TERMINAL_BROWSER_AGENT to the Windows agent-browser executable for development builds");
   }
   const script = repoScript();
   if (!fs.existsSync(script)) throw new Error(`missing ${script}`);

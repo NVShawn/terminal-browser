@@ -76,7 +76,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ELECTRON_DIST_BIN =
   process.platform === "darwin"
     ? ["terminal-browser.app", "Contents", "MacOS", "terminal-browser"]
-    : ["pixel"];
+    : [process.platform === "win32" ? "pixel.exe" : "pixel"];
 
 function browserDirectory(): string {
   return path.resolve(__dirname, "..", "..", "browser");
@@ -89,7 +89,7 @@ function electronBinary(): string {
   const library = require.resolve("@zenbu-labs/pixel/package.json", { paths: [browserDirectory()] });
   const electronDist = path.join(path.dirname(library), "electron", "dist");
   if (process.platform === "darwin") return devAppExecutable(path.join(electronDist, "Electron.app"));
-  return path.join(electronDist, "pixel");
+  return path.join(electronDist, ...ELECTRON_DIST_BIN);
 }
 
 function browserLaunchCommand(argv: string[]): { command: string[]; cwd: string; log: string } {
