@@ -1,4 +1,4 @@
-# Requires VS 2022 C++ Build Tools, a Windows SDK, Git, and short build paths.
+# Use VS C++ Build Tools with ATL/MFC and the SDK pinned by Chromium.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string] $Version,
@@ -21,14 +21,16 @@ $WorkDir = [IO.Path]::GetFullPath($WorkDir)
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 $patches = Join-Path (Split-Path $PSScriptRoot) 'patches'
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (!$vs) { throw 'Install the Visual Studio 2022 x64 C++ Build Tools and Windows SDK.' }
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.ATLMFC -property installationPath
+if (!$vs) { throw 'Install Visual Studio C++ Build Tools with ATL/MFC and the SDK pinned by Chromium.' }
 $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
 $env:GYP_MSVS_VERSION = '2022'
 $env:vs2022_install = $vs
-$env:GIT_CONFIG_COUNT = '1'
+$env:GIT_CONFIG_COUNT = '2'
 $env:GIT_CONFIG_KEY_0 = 'core.longpaths'
 $env:GIT_CONFIG_VALUE_0 = 'true'
+$env:GIT_CONFIG_KEY_1 = 'core.autocrlf'
+$env:GIT_CONFIG_VALUE_1 = 'false'
 $depot = Join-Path $WorkDir 'depot_tools'
 $checkout = Join-Path $WorkDir 'electron'
 New-Item -ItemType Directory -Force $WorkDir, $checkout, $OutDir | Out-Null
@@ -51,12 +53,23 @@ try {
     Push-Location (Join-Path $checkout 'src\electron')
     try {
         Invoke-Tool git.exe @('restore', '--source=HEAD', '--worktree', '--', '.')
-        Invoke-Tool git.exe @('clean', '-fd', '--', 'patches/chromium')
         foreach ($patch in (Get-ChildItem -LiteralPath $patches -Filter '*.patch' | Sort-Object Name)) {
-            Invoke-Tool git.exe @('apply', $patch.FullName)
+            $normalized = Join-Path $WorkDir $patch.Name
+            $contents = [IO.File]::ReadAllText($patch.FullName).Replace("`r`n", "`n")
+            foreach ($added in [regex]::Matches($contents, '(?m)^--- /dev/null\n\+\+\+ b/([^\n]+)$')) {
+                Invoke-Tool git.exe @('clean', '-f', '--', $added.Groups[1].Value)
+            }
+            [IO.File]::WriteAllText($normalized, $contents)
+            try { Invoke-Tool git.exe @('apply', '--ignore-space-change', $normalized) }
+            finally { Remove-Item -LiteralPath $normalized }
         }
         foreach ($patch in (git.exe ls-files --others --exclude-standard -- patches/chromium)) {
-            if ($patch.EndsWith('.patch')) { Invoke-Tool git.exe @('-C', '..', 'apply', "electron/$patch") }
+            if ($patch.EndsWith('.patch')) {
+                $ErrorActionPreference = 'Continue'
+                try { git.exe -C .. apply --reverse --check --ignore-space-change "electron/$patch" 2>$null }
+                finally { $ErrorActionPreference = 'Stop' }
+                if ($LASTEXITCODE -ne 0) { Invoke-Tool git.exe @('-C', '..', 'apply', '--ignore-space-change', "electron/$patch") }
+            }
         }
         Invoke-Tool node.exe @('script/create-api-json.mjs')
         Invoke-Tool '.\node_modules\.bin\electron-typescript-definitions.cmd' @('--api=electron-api.json', '--outDir=.')
