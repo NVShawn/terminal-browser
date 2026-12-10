@@ -1,7 +1,17 @@
 use std::io;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use rustix::termios::{self, OptionalActions, Termios};
+#[cfg(windows)]
+#[path = "windows_stream.rs"]
+mod windows_stream;
+#[cfg(windows)]
+use windows_stream::Stream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
+#[cfg(windows)]
+type Termios = ();
 
 pub use pixel_core::backend::{HostColors, ProgramStatus};
 pub use pixel_core::{Key, KeyEvent, KeyKind, Mods, Mouse, MouseButton, MouseKind};
@@ -103,6 +113,7 @@ impl WindowSize {
     }
 }
 
+#[cfg(unix)]
 fn retry_intr<T>(mut call: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Result<T> {
     loop {
         match call() {
@@ -113,27 +124,32 @@ fn retry_intr<T>(mut call: impl FnMut() -> rustix::io::Result<T>) -> rustix::io:
 }
 
 enum TtyHandle {
+    #[cfg(unix)]
     Stdio {
         stdin: io::Stdin,
         stdout: io::Stdout,
     },
+    #[cfg(unix)]
     File(std::fs::File),
+    #[cfg(unix)]
     Hosted {
         stream: std::os::unix::net::UnixStream,
         sink: io::Sink,
     },
+    #[cfg(unix)]
     Embedded {
         stream: std::os::unix::net::UnixStream,
         tty: std::fs::File,
     },
     Stream {
-        stream: std::os::unix::net::UnixStream,
+        stream: Stream,
         size: WindowSize,
         hung_up: bool,
     },
 }
 
 impl TtyHandle {
+    #[cfg(unix)]
     fn read_fd(&self) -> rustix::fd::BorrowedFd<'_> {
         use rustix::fd::AsFd as _;
         match self {
@@ -145,15 +161,20 @@ impl TtyHandle {
         }
     }
 
+    #[cfg(unix)]
     fn is_tty(&self) -> bool {
         matches!(self, TtyHandle::Stdio { .. } | TtyHandle::File(_))
     }
 
     fn out(&mut self) -> &mut dyn io::Write {
         match self {
+            #[cfg(unix)]
             TtyHandle::Stdio { stdout, .. } => stdout,
+            #[cfg(unix)]
             TtyHandle::File(file) => file,
+            #[cfg(unix)]
             TtyHandle::Hosted { sink, .. } => sink,
+            #[cfg(unix)]
             TtyHandle::Embedded { tty, .. } => tty,
             TtyHandle::Stream { stream, .. } => stream,
         }
@@ -162,6 +183,7 @@ impl TtyHandle {
 
 pub struct Terminal {
     io: TtyHandle,
+    #[cfg(unix)]
     saved: Option<Termios>,
     hosted: Option<crate::hosted::HostState>,
     host_target: Option<HerdrTarget>,
@@ -177,9 +199,12 @@ pub struct Terminal {
     lone_escape_since: Option<Instant>,
     relay_cell: Option<(u32, u32)>,
     wrapper: Wrapper,
+    #[cfg(unix)]
     wake_rx: Option<rustix::fd::OwnedFd>,
+    #[cfg(unix)]
     wake_missed_by_blocking_wait: bool,
     waker: Option<Waker>,
+    #[cfg(unix)]
     resize_slot: Option<usize>,
     // if the terminal supports https://sw.kovidgoyal.net/kitty/clipboard/
     clipboard_data: bool,
@@ -202,10 +227,13 @@ const CLIP_READ_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 const LONE_ESCAPE_WAIT: Duration = Duration::from_millis(50);
 
+#[cfg(unix)]
 const RESIZE_WAKE_SLOTS: usize = 64;
+#[cfg(unix)]
 static RESIZE_WAKE_FDS: [std::sync::atomic::AtomicI32; RESIZE_WAKE_SLOTS] =
     [const { std::sync::atomic::AtomicI32::new(-1) }; RESIZE_WAKE_SLOTS];
 
+#[cfg(unix)]
 fn claim_resize_slot(fd: i32) -> Option<usize> {
     for (i, slot) in RESIZE_WAKE_FDS.iter().enumerate() {
         if slot
@@ -224,6 +252,7 @@ fn claim_resize_slot(fd: i32) -> Option<usize> {
 }
 
 #[allow(unsafe_code)]
+#[cfg(unix)]
 extern "C" fn sigwinch_handler(_: libc::c_int) {
     for slot in &RESIZE_WAKE_FDS {
         let fd = slot.load(std::sync::atomic::Ordering::Relaxed);
@@ -237,12 +266,18 @@ extern "C" fn sigwinch_handler(_: libc::c_int) {
 
 #[derive(Clone)]
 pub struct Waker {
+    #[cfg(unix)]
     fd: std::sync::Arc<rustix::fd::OwnedFd>,
+    #[cfg(windows)]
+    sender: std::sync::mpsc::Sender<windows_stream::Input>,
 }
 
 impl Waker {
     pub fn wake(&self) {
+        #[cfg(unix)]
         let _ = rustix::io::write(&*self.fd, &[1]);
+        #[cfg(windows)]
+        let _ = self.sender.send(windows_stream::Input::Wake);
     }
 }
 
@@ -269,6 +304,7 @@ impl SessionEnv {
 }
 
 impl Terminal {
+    #[cfg(unix)]
     pub fn new(wrapper: Wrapper, pixel_mouse: bool) -> io::Result<Self> {
         Self::with_handle(
             TtyHandle::Stdio {
@@ -280,14 +316,15 @@ impl Terminal {
         )
     }
 
+    #[cfg(unix)]
     pub fn open(tty_path: &str, wrapper: Wrapper, pixel_mouse: bool) -> io::Result<Self> {
         let file = std::fs::File::options().read(true).write(true).open(tty_path)?;
         Self::with_handle(TtyHandle::File(file), wrapper, pixel_mouse)
     }
 
     pub fn connect_stream(socket: &str, size: WindowSize, wrapper: Wrapper, pixel_mouse: bool) -> io::Result<Self> {
-        let stream = std::os::unix::net::UnixStream::connect(socket)
-            .map_err(|e| io::Error::new(e.kind(), format!("connect {socket}: {e}")))?;
+        let stream = Stream::connect(socket)
+            .map_err(|e| io::Error::new(e.kind(), format!("connect terminal stream: {e}")))?;
         Self::with_handle(TtyHandle::Stream { stream, size, hung_up: false }, wrapper, pixel_mouse)
     }
 
@@ -305,6 +342,7 @@ impl Terminal {
         })
     }
 
+    #[cfg(unix)]
     pub fn join_host(socket: &str, pane: &str, name: &str) -> io::Result<Self> {
         let crate::hosted::Joined {
             stream,
@@ -333,6 +371,7 @@ impl Terminal {
         self.hosted.is_some()
     }
 
+    #[cfg(unix)]
     pub fn join_embedded(socket: &str, pane: &str, name: &str, tty_path: &str) -> io::Result<Self> {
         let crate::hosted::Joined {
             stream,
@@ -362,11 +401,28 @@ impl Terminal {
     }
 
     pub fn is_embedded(&self) -> bool {
-        matches!(self.io, TtyHandle::Embedded { .. })
+        #[cfg(unix)]
+        { matches!(self.io, TtyHandle::Embedded { .. }) }
+        #[cfg(windows)]
+        { false }
     }
 
+    #[cfg(windows)]
+    pub fn new(_: Wrapper, _: bool) -> io::Result<Self> { Err(io::ErrorKind::Unsupported.into()) }
+
+    #[cfg(windows)]
+    pub fn open(_: &str, _: Wrapper, _: bool) -> io::Result<Self> { Err(io::ErrorKind::Unsupported.into()) }
+
+    #[cfg(windows)]
+    pub fn join_host(_: &str, _: &str, _: &str) -> io::Result<Self> { Err(io::ErrorKind::Unsupported.into()) }
+
+    #[cfg(windows)]
+    pub fn join_embedded(_: &str, _: &str, _: &str, _: &str) -> io::Result<Self> { Err(io::ErrorKind::Unsupported.into()) }
+
     fn with_handle(mut io: TtyHandle, wrapper: Wrapper, pixel_mouse: bool) -> io::Result<Self> {
+        #[cfg(unix)]
         let step = |name: &str, error: io::Error| io::Error::new(error.kind(), format!("{name}: {error}"));
+        #[cfg(unix)]
         let saved = if io.is_tty() {
             let saved = retry_intr(|| termios::tcgetattr(io.read_fd())).map_err(|e| step("tcgetattr", e.into()))?;
             let mut raw = saved.clone();
@@ -385,6 +441,8 @@ impl Terminal {
         })?; // enable many reporting modes so we get info about mouse/keyboard
         io.out().flush()?;
 
+        #[cfg(windows)]
+        let saved = None;
         let mut terminal = Self::blank(io, saved, wrapper);
         terminal.pixel_mouse = pixel_mouse;
         terminal.kitty_keyboard = terminal.probe_kitty_keyboard()?;
@@ -413,10 +471,11 @@ impl Terminal {
         Ok(terminal)
     }
 
-    fn blank(io: TtyHandle, saved: Option<Termios>, wrapper: Wrapper) -> Self {
+    fn blank(io: TtyHandle, _saved: Option<Termios>, wrapper: Wrapper) -> Self {
         Self {
             io,
-            saved,
+            #[cfg(unix)]
+            saved: _saved,
             hosted: None,
             host_target: None,
             pointer_shape_written: false,
@@ -431,9 +490,12 @@ impl Terminal {
             lone_escape_since: None,
             relay_cell: None,
             wrapper,
+            #[cfg(unix)]
             wake_rx: None,
+            #[cfg(unix)]
             wake_missed_by_blocking_wait: false,
             waker: None,
+            #[cfg(unix)]
             resize_slot: None,
             clipboard_data: false,
             clip_read: None,
@@ -444,13 +506,16 @@ impl Terminal {
         }
     }
 
-    fn host_send(&mut self, message: serde_json::Value) -> io::Result<()> {
-        match &mut self.io {
-            TtyHandle::Hosted { stream, .. } | TtyHandle::Embedded { stream, .. } => {
-                crate::hosted::send(stream, &message)
+    fn host_send(&mut self, _message: serde_json::Value) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            match &mut self.io {
+                TtyHandle::Hosted { stream, .. } | TtyHandle::Embedded { stream, .. } => crate::hosted::send(stream, &_message),
+                _ => Ok(()),
             }
-            _ => Ok(()),
         }
+        #[cfg(windows)]
+        { Ok(()) }
     }
 
     pub fn reports_color_scheme(&self) -> bool {
@@ -584,10 +649,10 @@ impl Terminal {
                 return Ok(None);
             }
             let mut chunk = [0u8; 256];
-            let n = match rustix::io::read(self.io.read_fd(), &mut chunk) {
+            let n = match self.read_input(&mut chunk) {
                 Ok(n) => n,
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             };
             if n == 0 {
                 if let TtyHandle::Stream { hung_up, .. } = &mut self.io {
@@ -599,6 +664,13 @@ impl Terminal {
             }
             self.pending.extend_from_slice(&chunk[..n]);
         }
+    }
+
+    fn read_input(&mut self, chunk: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        { rustix::io::read(self.io.read_fd(), chunk).map_err(Into::into) }
+        #[cfg(windows)]
+        { let TtyHandle::Stream { stream, .. } = &mut self.io; Ok(stream.read_pending(chunk)) }
     }
 
     fn poll_host_event(&mut self, timeout: Option<Duration>) -> io::Result<Option<Event>> {
@@ -631,10 +703,10 @@ impl Terminal {
                 return Ok(None);
             }
             let mut chunk = [0u8; 4096];
-            let n = match rustix::io::read(self.io.read_fd(), &mut chunk) {
+            let n = match self.read_input(&mut chunk) {
                 Ok(n) => n,
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             };
             if n == 0 {
                 if let Some(state) = self.hosted.as_mut() {
@@ -647,6 +719,7 @@ impl Terminal {
         }
     }
 
+    #[cfg(unix)]
     fn wait_for_wake(&self, wait: Option<Duration>) -> io::Result<()> {
         let Some(wake) = &self.wake_rx else {
             std::thread::sleep(wait.unwrap_or(Duration::from_millis(50)));
@@ -680,6 +753,7 @@ impl Terminal {
         Some(*self.lone_escape_since.get_or_insert_with(Instant::now) + LONE_ESCAPE_WAIT)
     }
 
+    #[cfg(unix)]
     pub fn waker(&mut self) -> io::Result<Waker> {
         if let Some(waker) = &self.waker {
             return Ok(waker.clone());
@@ -696,6 +770,7 @@ impl Terminal {
     }
 
     #[allow(unsafe_code)]
+    #[cfg(unix)]
     pub fn watch_resize(&mut self) -> io::Result<()> {
         use rustix::fd::AsRawFd as _;
         let waker = self.waker()?;
@@ -711,6 +786,7 @@ impl Terminal {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn wait_for_input(&mut self, wait: Option<Duration>) -> io::Result<bool> {
         let blocking = wait != Some(Duration::ZERO);
         if blocking && std::mem::take(&mut self.wake_missed_by_blocking_wait) {
@@ -756,6 +832,28 @@ impl Terminal {
         }
     }
 
+    #[cfg(windows)]
+    fn wait_for_wake(&self, wait: Option<Duration>) -> io::Result<()> {
+        let TtyHandle::Stream { stream, .. } = &self.io;
+        stream.wait_for_wake(wait);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn waker(&mut self) -> io::Result<Waker> {
+        let TtyHandle::Stream { stream, .. } = &self.io;
+        Ok(self.waker.get_or_insert_with(|| Waker { sender: stream.sender() }).clone())
+    }
+
+    #[cfg(windows)]
+    pub fn watch_resize(&mut self) -> io::Result<()> { Ok(()) }
+
+    #[cfg(windows)]
+    fn wait_for_input(&mut self, wait: Option<Duration>) -> io::Result<bool> {
+        let TtyHandle::Stream { stream, .. } = &mut self.io;
+        stream.wait(wait)
+    }
+
     fn enable_mouse_pixels(&mut self) -> io::Result<()> {
         self.mouse_pixels_pending = false;
         self.mouse_pixels = true;
@@ -788,13 +886,18 @@ impl Terminal {
         if let TtyHandle::Stream { size, .. } = &self.io {
             return Ok(*size);
         }
-        let ws = retry_intr(|| termios::tcgetwinsize(self.io.read_fd()))?;
-        Ok(WindowSize {
-            cols: u32::from(ws.ws_col),
-            rows: u32::from(ws.ws_row),
-            width_px: u32::from(ws.ws_xpixel),
-            height_px: u32::from(ws.ws_ypixel),
-        })
+        #[cfg(unix)]
+        {
+            let ws = retry_intr(|| termios::tcgetwinsize(self.io.read_fd()))?;
+            Ok(WindowSize {
+                cols: u32::from(ws.ws_col),
+                rows: u32::from(ws.ws_row),
+                width_px: u32::from(ws.ws_xpixel),
+                height_px: u32::from(ws.ws_ypixel),
+            })
+        }
+        #[cfg(windows)]
+        { unreachable!("Windows terminal must have a stream") }
     }
 
     pub fn reports_pixel_mouse(&self) -> bool {
@@ -875,10 +978,10 @@ impl Terminal {
                 break;
             }
             let mut chunk = [0u8; 256];
-            let n = match rustix::io::read(self.io.read_fd(), &mut chunk) {
+            let n = match self.read_input(&mut chunk) {
                 Ok(n) => n,
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             };
             if n == 0 {
                 break;
@@ -967,10 +1070,10 @@ impl Terminal {
                 continue;
             }
             let mut chunk = [0u8; 64];
-            let n = match rustix::io::read(self.io.read_fd(), &mut chunk) {
+            let n = match self.read_input(&mut chunk) {
                 Ok(n) => n,
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             };
             if n == 0 {
                 return Ok(None);
@@ -1123,6 +1226,7 @@ impl Terminal {
 
 
 
+#[cfg(unix)]
 fn cell_size_of_tty(tty: &std::fs::File) -> Option<(u32, u32)> {
     let ws = termios::tcgetwinsize(tty).ok()?;
     WindowSize {
@@ -1150,16 +1254,21 @@ impl pixel_kitty::Vars for SessionEnv {
 
 impl pixel_kitty::Tty for Terminal {
     fn output(&self) -> io::Result<pixel_kitty::Output> {
+        #[cfg(unix)]
         let tty = |file: &std::fs::File| -> io::Result<pixel_kitty::Output> {
             Ok(pixel_kitty::Output::new(Box::new(file.try_clone()?), Some(file.try_clone()?)))
         };
         match &self.io {
+            #[cfg(unix)]
             TtyHandle::Stdio { .. } => {
                 let stdout = std::fs::File::from(rustix::io::dup(io::stdout())?);
                 Ok(pixel_kitty::Output::new(Box::new(stdout), None))
             }
+            #[cfg(unix)]
             TtyHandle::File(file) => tty(file),
+            #[cfg(unix)]
             TtyHandle::Hosted { .. } => Ok(pixel_kitty::Output::new(Box::new(io::sink()), None)),
+            #[cfg(unix)]
             TtyHandle::Embedded { tty: file, .. } => tty(file),
             TtyHandle::Stream { stream, .. } => Ok(pixel_kitty::Output::new(Box::new(stream.try_clone()?), None)),
         }
@@ -1241,6 +1350,7 @@ fn within_grid(ws: &WindowSize, x: i32, y: i32) -> bool {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        #[cfg(unix)]
         if let Some(slot) = self.resize_slot.take() {
             RESIZE_WAKE_FDS[slot].store(-1, std::sync::atomic::Ordering::Release);
         }
@@ -1263,6 +1373,7 @@ impl Drop for Terminal {
             b"\x1b[?2033l\x1b[<u\x1b[?2048l\x1b[?2004l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l",
         );
         let _ = self.io.out().flush();
+        #[cfg(unix)]
         if let Some(saved) = &self.saved {
             let _ = retry_intr(|| {
                 termios::tcsetattr(self.io.read_fd(), OptionalActions::Flush, saved)
@@ -2234,6 +2345,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn keys_typed_while_the_terminal_answers_startup_probes_are_kept() {
         use std::io::{Read, Write};
         let dir = std::env::temp_dir().join(format!("pixel-probe-keys-{}", std::process::id()));
@@ -2695,12 +2807,14 @@ mod tty_tests {
     use super::*;
     use std::io::{Read as _, Write as _};
 
+    #[cfg(unix)]
     fn open(path: &str, wrapper: Wrapper) -> Terminal {
         Terminal::open(path, wrapper, true).unwrap()
     }
 
 
     #[test]
+    #[cfg(unix)]
     fn mouse_coordinates_match_the_negotiated_format() {
         for (reply, wrapper) in [
             (Some(b"\x1b[?1016;1$y".as_slice()), Wrapper::None),
@@ -2729,6 +2843,7 @@ mod tty_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_1016_answer_that_arrives_late_still_switches_to_pixels() {
         let (master, _slave, path) = open_pty();
         let _terminal = fake_terminal_answering_1016(
@@ -2755,6 +2870,7 @@ mod tty_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_report_past_the_cell_grid_switches_an_unanswered_terminal_to_pixels() {
         let (mut master, slave, path) = open_pty();
         let size = rustix::termios::Winsize {
@@ -2785,6 +2901,7 @@ mod tty_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn motion_after_a_lost_release_cancels_the_press_and_still_moves() {
         let (mut master, _slave, path) = open_pty();
         let _terminal = fake_terminal_answering_1016(&master, Some(b"\x1b[?1016;1$y"), Duration::ZERO);
@@ -2805,6 +2922,7 @@ mod tty_tests {
         );
     }
 
+    #[cfg(unix)]
     fn open_pty() -> (std::fs::File, std::fs::File, String) {
         let mut master: libc::c_int = 0;
         let mut slave: libc::c_int = 0;
@@ -2833,10 +2951,12 @@ mod tty_tests {
         (master, slave, path)
     }
 
+    #[cfg(unix)]
     fn fake_terminal(master: &std::fs::File) -> std::thread::JoinHandle<()> {
         fake_terminal_answering_1016(master, Some(b"\x1b[?1016;0$y"), Duration::ZERO)
     }
 
+    #[cfg(unix)]
     fn fake_terminal_answering_1016(
         master: &std::fs::File,
         mode_1016: Option<&'static [u8]>,
@@ -2888,6 +3008,7 @@ mod tty_tests {
         })
     }
 
+    #[cfg(unix)]
     fn graphics_error(seen: &[u8]) -> Option<Vec<u8>> {
         let start = seen.windows(3).rposition(|w| w == b"\x1b_G")? + 3;
         let control = seen[start..].split(|&b| b == b';').next()?;
@@ -2909,6 +3030,7 @@ mod tty_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn two_terminals_share_a_process() {
         let (mut master_a, _slave_a, path_a) = open_pty();
         let (master_b, _slave_b, path_b) = open_pty();
@@ -2941,6 +3063,7 @@ mod tty_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_bare_escape_resolves_on_its_own_under_tmux_or_without_kitty_keys() {
         let (mut master, _slave, path) = open_pty();
         let _terminal = fake_terminal(&master);
@@ -2981,6 +3104,7 @@ mod tty_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_wake_seen_by_a_quick_poll_still_ends_the_next_blocking_poll() {
         let (master, _slave, path) = open_pty();
         let _terminal = fake_terminal(&master);
@@ -2995,6 +3119,7 @@ mod tty_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_wake_ends_a_blocking_poll() {
         let (master, _slave, path) = open_pty();
         let _terminal = fake_terminal(&master);

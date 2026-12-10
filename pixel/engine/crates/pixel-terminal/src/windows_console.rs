@@ -44,6 +44,13 @@ unsafe extern "system" {
     fn GetConsoleMode(handle: Handle, mode: *mut u32) -> i32;
     fn SetConsoleMode(handle: Handle, mode: u32) -> i32;
     fn GetConsoleScreenBufferInfo(handle: Handle, info: *mut ScreenBufferInfo) -> i32;
+    fn WriteConsoleW(
+        handle: Handle,
+        text: *const u16,
+        count: u32,
+        written: *mut u32,
+        reserved: *mut c_void,
+    ) -> i32;
 }
 
 struct ConsoleMode {
@@ -97,15 +104,45 @@ impl Console {
     }
 
     pub fn size(&self) -> io::Result<(u32, u32)> {
-        let mut info = MaybeUninit::<ScreenBufferInfo>::uninit();
-        if unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), info.as_mut_ptr()) }
-            == 0
+        size()
+    }
+}
+
+pub fn write_output(text: &str) -> io::Result<()> {
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    let mut remaining = utf16.as_slice();
+    let handle = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    while !remaining.is_empty() {
+        let mut written = 0;
+        if unsafe {
+            WriteConsoleW(
+                handle,
+                remaining.as_ptr(),
+                remaining.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        } == 0
         {
             return Err(io::Error::last_os_error());
         }
-        let info = unsafe { info.assume_init() };
-        let cols = i32::from(info.window.right) - i32::from(info.window.left) + 1;
-        let rows = i32::from(info.window.bottom) - i32::from(info.window.top) + 1;
-        Ok((cols.max(1) as u32, rows.max(1) as u32))
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        remaining = &remaining[written as usize..];
     }
+    Ok(())
+}
+
+pub fn size() -> io::Result<(u32, u32)> {
+    let mut info = MaybeUninit::<ScreenBufferInfo>::uninit();
+    if unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), info.as_mut_ptr()) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let cols = i32::from(info.window.right) - i32::from(info.window.left) + 1;
+    let rows = i32::from(info.window.bottom) - i32::from(info.window.top) + 1;
+    Ok((cols.max(1) as u32, rows.max(1) as u32))
 }

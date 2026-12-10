@@ -2,7 +2,10 @@ use crate::wrapper::Wrapper;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+#[cfg(not(windows))]
 const KITTY_CHUNK_SIZE: usize = 4096;
+#[cfg(windows)]
+const KITTY_CHUNK_SIZE: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
