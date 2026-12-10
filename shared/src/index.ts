@@ -16,7 +16,7 @@ export {
   ensureSocketsDir,
   ensureDataDir,
 } from "./paths";
-export { connectLocal, listenLocal, localServer, removeLocal } from "./local-ipc";
+export { connectLocal, listenLocal, localControlKeyPath, localServer, removeLocal } from "./local-ipc";
 export { openStore, store } from "./client";
 export type { Store } from "./client";
 export { appState, instances, settings, sitePermissions } from "./schema";

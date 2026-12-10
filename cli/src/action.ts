@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
-import { SOCKETS_DIR, agentBrowserSession, ensureSocketsDir } from "shared";
+import { CDP_SOCKET, SOCKETS_DIR, agentBrowserSession, connectLocal, ensureSocketsDir, localControlKeyPath } from "shared";
 import type { Terminal } from "@zenbu-labs/pixel/terminal";
 
 import { control } from "./control";
@@ -64,10 +65,67 @@ function sessionName(browser: Browser): string {
 
 function childEnv(): NodeJS.ProcessEnv {
   ensureSocketsDir();
-  return { ...process.env, AGENT_BROWSER_SOCKET_DIR: SOCKETS_DIR };
+  const env = { ...process.env, AGENT_BROWSER_SOCKET_DIR: SOCKETS_DIR };
+  if (process.platform === "win32") {
+    return { ...env, AGENT_BROWSER_PRIVATE_CONTROL_KEY: localControlKeyPath() };
+  }
+  return env;
+}
+
+async function privateAgentEndpoint(binary: string): Promise<string> {
+  const version = runAgent(binary, ["--private-control-version"]);
+  if (version.status !== 0 || version.stdout.trim() !== "agent-browser-private-control-v2") {
+    throw new Error("Windows automation needs the agent-browser build with private control support");
+  }
+  const socket = await connectLocal(CDP_SOCKET);
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      let buffer = "";
+      const timer = setTimeout(() => reject(new Error("Windows DevTools broker did not answer")), 2000);
+      socket.once("close", () => { clearTimeout(timer); reject(new Error("Windows DevTools broker closed")); });
+      socket.once("error", reject);
+      socket.setEncoding("utf8");
+      socket.on("data", (data: string) => {
+        buffer += data;
+        const end = buffer.indexOf("\0");
+        if (end < 0) return;
+        clearTimeout(timer);
+        try {
+          const { result } = JSON.parse(buffer.slice(0, end));
+          if (!/^ws:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{64}$/.test(result?.url ?? "")) throw new Error("invalid Windows DevTools endpoint");
+          resolve(result.url);
+        } catch (error) { reject(error); }
+      });
+      socket.write(JSON.stringify({ id: 1, method: "TerminalBrowser.getAgentEndpoint" }) + "\0");
+      socket.resume();
+    });
+  } finally { socket.destroy(); }
 }
 
 function runAgent(binary: string, args: string[]): { status: number; stdout: string } {
+  if (process.platform === "win32") {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-agent-"));
+    const out = path.join(dir, "stdout");
+    const err = path.join(dir, "stderr");
+    try {
+      const stdout = fs.openSync(out, "w");
+      try {
+        const stderr = fs.openSync(err, "w");
+        try {
+          const result = spawnSync(binary, args, {
+            env: childEnv(),
+            stdio: ["ignore", stdout, stderr],
+            windowsHide: true,
+            timeout: 30_000,
+          });
+          if (result.error) throw result.error;
+          const error = fs.readFileSync(err, "utf8");
+          if (error) process.stderr.write(error.replace(/ws:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{64}/g, "[private DevTools endpoint]"));
+          return { status: result.status ?? 1, stdout: fs.readFileSync(out, "utf8") };
+        } finally { fs.closeSync(stderr); }
+      } finally { fs.closeSync(stdout); }
+    } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+  }
   const result = spawnSync(binary, args, {
     encoding: "utf8",
     env: childEnv(),
@@ -102,19 +160,18 @@ function evalResult(stdout: string): unknown {
   return parsed.data?.result;
 }
 
-function agentTabs(binary: string, browser: Browser): AgentTab[] {
+function agentTabs(binary: string, browser: Browser, endpoint: string): AgentTab[] {
   const session = sessionName(browser);
-  const port = String(browser.cdpPort);
-  const listing = runAgent(binary, ["--session", session, "--cdp", port, "tab", "list", "--json"]);
+  const listing = runAgent(binary, ["--session", session, "--cdp", endpoint, "tab", "list", "--json"]);
   if (listing.status === 0) {
     try {
       return parseTabs(listing.stdout);
     } catch {}
   }
-  const reconnect = runAgent(binary, ["--session", session, "connect", port, "--json"]);
+  const reconnect = runAgent(binary, ["--session", session, "connect", endpoint, "--json"]);
   if (reconnect.status !== 0) {
     throw new Error(
-      `could not connect agent-browser to terminal browser ${recordKey(browser)} on port ${port}${agentError(reconnect.stdout)}`,
+      `could not connect agent-browser to terminal browser ${recordKey(browser)}${browser.cdpPort === null ? "" : agentError(reconnect.stdout)}`,
     );
   }
   const retry = runAgent(binary, ["--session", session, "tab", "list", "--json"]);
@@ -232,6 +289,9 @@ function checkGuardrails(args: string[]) {
   }
   const command = args.find((arg) => !arg.startsWith("-"));
   if (!command) return;
+  if (process.platform === "win32" && ["inspect", "dashboard", "stream"].includes(command)) {
+    throw new Error(`${command} is disabled in private Windows browser sessions`);
+  }
   const reason = BLOCKED_COMMANDS.get(command);
   if (reason) throw new Error(`${command} is not available through terminal-browser action — ${reason}`);
 }
@@ -286,9 +346,8 @@ export async function actionCommand(terminal: Terminal | null, options: ActionOp
 
   const tab = requireTab(selection);
 
-  if (browser.cdpPort === null) {
-    const reason = process.platform === "win32" ? "Windows agent automation awaits same-user CDP transport" : "no debugging port";
-    throw new Error(`browser ${recordKey(browser)}: ${reason}`);
+  if (browser.cdpPort === null && process.platform !== "win32") {
+    throw new Error(`browser ${recordKey(browser)} has no debugging port`);
   }
   if (!tab.targetId) {
     throw new Error(`tab ${tab.id} has no CDP target yet — is the page still starting?`);
@@ -296,7 +355,8 @@ export async function actionCommand(terminal: Terminal | null, options: ActionOp
 
   const binary = agentBrowserPath();
   const session = sessionName(browser);
-  const match = matchTab(binary, session, agentTabs(binary, browser), tab);
+  const endpoint = process.platform === "win32" ? await privateAgentEndpoint(binary) : String(browser.cdpPort);
+  const match = matchTab(binary, session, agentTabs(binary, browser, endpoint), tab);
   if (!match.active) {
     const switched = runAgent(binary, ["--session", session, "tab", match.tabId]);
     if (switched.status !== 0) throw new Error(`agent-browser could not switch to ${match.tabId}`);

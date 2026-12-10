@@ -10,7 +10,7 @@ function address(endpoint: string): string {
   return `\\\\.\\pipe\\terminal-browser-${digest}`;
 }
 
-function key(): Buffer {
+export function localControlKeyPath(): string {
   ensureSocketsDir();
   const file = path.join(SOCKETS_DIR, "control-key");
   if (!fs.existsSync(file)) {
@@ -24,7 +24,11 @@ function key(): Buffer {
       fs.rmSync(tmp);
     }
   }
-  const secret = fs.readFileSync(file);
+  return file;
+}
+
+function key(): Buffer {
+  const secret = fs.readFileSync(localControlKeyPath());
   if (secret.length !== 32) throw new Error("invalid terminal-browser control key");
   return secret;
 }

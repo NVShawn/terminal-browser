@@ -200,7 +200,7 @@ function spawnDaemon(): StartingDaemon {
   env.NODE_ENV ??= "production";
   delete env.OSC7577_TOKEN;
   delete env.TERMINAL_BROWSER_WIN_CONSOLE;
-  if (process.platform === "win32" && env.TERMINAL_BROWSER_WINDOWS_CDP_PREVIEW !== "1") {
+  if (process.platform === "win32") {
     const electron = command[0];
     command = [electron, path.resolve(__dirname, "main.js"), "--windows-cdp-broker", ...command];
     env.ELECTRON_RUN_AS_NODE = "1";

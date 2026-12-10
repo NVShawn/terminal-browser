@@ -5,6 +5,13 @@ on:
   workflow_dispatch:
 
 jobs:
+  private-agent:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the pinned agent with private Windows control
+        run: ./scripts/build-agent-browser-windows.ps1 -SourceDir "$env:RUNNER_TEMP/agent-src" -OutDir "$env:RUNNER_TEMP/private-agent" -DebugBuild
   native:
     runs-on: windows-2025
     timeout-minutes: 30

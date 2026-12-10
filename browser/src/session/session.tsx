@@ -513,6 +513,9 @@ class Session {
     this.registry.setCdpPort(this.ctx.cdpPort);
     void this.findOwnPane();
     this.render();
+    if (process.platform === "win32" && this.ctx.stream && this.ctx.env.REX_BLOCK) {
+      this.root.setStatus({ id: "browser", app: "terminal-browser", state: "idle" });
+    }
   }
 
   private findOwnPane(): Promise<Pane | null> {

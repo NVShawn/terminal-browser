@@ -11,9 +11,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot
 $OutDir = [IO.Path]::GetFullPath($OutDir)
-$AgentSha256 = '70bd758b2a5a72b18055f60ff877d2297d036c4104e3bc94af6f7c1ceb941408'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $AgentBrowser).Hash -ne $AgentSha256) {
-    throw 'Expected the pinned Windows x64 agent-browser v0.38.1 executable'
+$AgentSha256 = (Get-Content -Raw -LiteralPath "$AgentBrowser.sha256").Trim()
+if ($AgentSha256 -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $AgentBrowser).Hash -ne $AgentSha256) {
+    throw 'Expected a checksummed agent-browser executable built by build-agent-browser-windows.ps1'
+}
+$agent = & ([IO.Path]::GetFullPath($AgentBrowser)) --private-control-version
+if ($LASTEXITCODE -ne 0 -or $agent.Trim() -ne 'agent-browser-private-control-v2') {
+    throw 'The Windows agent-browser build must support private control'
 }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $work = Join-Path $OutDir ('.stage-' + [Guid]::NewGuid().ToString('N'))
