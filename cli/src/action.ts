@@ -287,7 +287,8 @@ export async function actionCommand(terminal: Terminal | null, options: ActionOp
   const tab = requireTab(selection);
 
   if (browser.cdpPort === null) {
-    throw new Error(`browser ${recordKey(browser)} has no debugging port`);
+    const reason = process.platform === "win32" ? "Windows agent automation awaits same-user CDP transport" : "no debugging port";
+    throw new Error(`browser ${recordKey(browser)}: ${reason}`);
   }
   if (!tab.targetId) {
     throw new Error(`tab ${tab.id} has no CDP target yet — is the page still starting?`);

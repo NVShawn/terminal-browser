@@ -11,10 +11,11 @@ function base(variable: string, fallback: string): string {
   return value && path.isAbsolute(value) ? value : path.join(HOME, fallback);
 }
 
-const DATA_HOME = base("XDG_DATA_HOME", ".local/share");
-const STATE_HOME = base("XDG_STATE_HOME", ".local/state");
-const CACHE_HOME = base("XDG_CACHE_HOME", ".cache");
-const CONFIG_HOME = base("XDG_CONFIG_HOME", ".config");
+const WINDOWS_HOME = process.platform === "win32" ? base("LOCALAPPDATA", "AppData/Local") : null;
+const DATA_HOME = WINDOWS_HOME ?? base("XDG_DATA_HOME", ".local/share");
+const STATE_HOME = WINDOWS_HOME ? path.join(WINDOWS_HOME, "State") : base("XDG_STATE_HOME", ".local/state");
+const CACHE_HOME = WINDOWS_HOME ? path.join(WINDOWS_HOME, "Cache") : base("XDG_CACHE_HOME", ".cache");
+const CONFIG_HOME = WINDOWS_HOME ?? base("XDG_CONFIG_HOME", ".config");
 
 function installRoot(): { root: string; dev: boolean } {
   const dist = process.env.TERMINAL_BROWSER_DIST_ROOT;
@@ -50,8 +51,8 @@ export const FAVICONS_DIR = path.join(CACHE_HOME, APP_DIR_NAME, "favicons");
 const UNIX_SOCKET_PATH_MAX = 103;
 const LONGEST_SOCKET_NAME = "instances/4194304-9999.sock";
 
-const PREFERRED_SOCKETS_DIR = path.join(process.env.XDG_RUNTIME_DIR ?? STATE_HOME, APP_DIR_NAME);
-const SOCKETS_IN_TMP = Buffer.byteLength(path.join(PREFERRED_SOCKETS_DIR, LONGEST_SOCKET_NAME)) > UNIX_SOCKET_PATH_MAX;
+const PREFERRED_SOCKETS_DIR = path.join((WINDOWS_HOME ? null : process.env.XDG_RUNTIME_DIR) ?? STATE_HOME, APP_DIR_NAME);
+const SOCKETS_IN_TMP = !WINDOWS_HOME && Buffer.byteLength(path.join(PREFERRED_SOCKETS_DIR, LONGEST_SOCKET_NAME)) > UNIX_SOCKET_PATH_MAX;
 
 function tmpSocketsDir(): string {
   const id = crypto.createHash("sha256").update(PREFERRED_SOCKETS_DIR).digest("hex").slice(0, 8);
@@ -62,6 +63,7 @@ export const SOCKETS_DIR = SOCKETS_IN_TMP ? tmpSocketsDir() : PREFERRED_SOCKETS_
 export const INSTANCES_DIR = path.join(SOCKETS_DIR, "instances");
 export const agentBrowserSession = (browserKey: string) => `tb-${browserKey}`;
 export const DAEMON_SOCKET = path.join(SOCKETS_DIR, "daemon.sock");
+export const CDP_SOCKET = path.join(SOCKETS_DIR, "cdp.sock");
 export const DB_FILE = path.join(DATA_DIR, "terminal-browser.db");
 
 function configDir(): string {

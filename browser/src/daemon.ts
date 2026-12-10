@@ -1,12 +1,11 @@
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 
 import { app } from "electron";
 import type { ResumeLauncher } from "@zenbu-labs/pixel";
 
 // why is this defined in pixel store?
-import { DAEMON_SOCKET, ensureSocketsDir } from "shared";
+import { connectLocal, DAEMON_SOCKET, ensureSocketsDir, listenLocal, localServer, removeLocal } from "shared";
 import { stopAgentBrowser, stopAllAgentBrowsers } from "./agent-browser";
 import { createSession } from "./session/session";
 import { pruneSessions } from "./session/resume";
@@ -19,7 +18,8 @@ const IDLE_EXIT_MS = 15_000;
 
 interface OpenRequest {
   cmd: "open";
-  tty: string;
+  tty?: string;
+  stream?: { socket: string; cols: number; rows: number };
   argv?: string[];
   env?: Record<string, string | undefined>;
   cwd?: string;
@@ -44,7 +44,7 @@ export async function runDaemon(cdpPort: number | null): Promise<void> {
     return;
   }
   ensureSocketsDir();
-  fs.rmSync(DAEMON_SOCKET, { force: true });
+  removeLocal(DAEMON_SOCKET);
   await stopAllAgentBrowsers();
 
   const build = buildStamp();
@@ -90,7 +90,7 @@ export async function runDaemon(cdpPort: number | null): Promise<void> {
   process.on("SIGINT", () => stopEverything(130));
   process.on("SIGTERM", () => stopEverything(143));
 
-  const server = net.createServer((connection) => {
+  const server = localServer((connection) => {
     let key: string | null = null;
     let session: SessionHandle | null = null;
     const reply = (value: unknown) => {
@@ -120,7 +120,7 @@ export async function runDaemon(cdpPort: number | null): Promise<void> {
             if (sessions.size === 0) app.exit(0);
             return;
           }
-          if (!message.tty) {
+          if (!message.tty && !message.stream) {
             reply({ ok: false, error: "no tty" });
             connection.end();
             return;
@@ -132,6 +132,7 @@ export async function runDaemon(cdpPort: number | null): Promise<void> {
           try {
             session = createSession({
               tty: message.tty,
+              stream: message.stream,
               key: sessionKey,
               argv: message.argv ?? [],
               env,
@@ -161,7 +162,7 @@ export async function runDaemon(cdpPort: number | null): Promise<void> {
         } else if (message.cmd === "shutdown") {
           reply({ ok: true, sessions: sessions.size });
           connection.end();
-          exitAfterAgents(0, 50);
+          stopEverything(0);
         }
       }
     });
@@ -179,16 +180,13 @@ export async function runDaemon(cdpPort: number | null): Promise<void> {
     process.stderr.write(`terminal-browser daemon socket error: ${error}\n`);
     app.exit(1);
   });
-  server.listen(DAEMON_SOCKET);
+  listenLocal(server, DAEMON_SOCKET);
 }
 
-function socketAlive(): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = net.connect(DAEMON_SOCKET);
-    probe.once("connect", () => {
-      probe.end();
-      resolve(true);
-    });
-    probe.once("error", () => resolve(false));
-  });
+async function socketAlive(): Promise<boolean> {
+  try {
+    const probe = await connectLocal(DAEMON_SOCKET);
+    probe.end();
+    return true;
+  } catch { return false; }
 }

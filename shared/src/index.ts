@@ -8,6 +8,7 @@ export {
   SOCKETS_DIR,
   agentBrowserSession,
   DAEMON_SOCKET,
+  CDP_SOCKET,
   DB_FILE,
   CONFIG_DIR,
   SETTINGS_FILE,
@@ -15,6 +16,7 @@ export {
   ensureSocketsDir,
   ensureDataDir,
 } from "./paths";
+export { connectLocal, listenLocal, localServer, removeLocal } from "./local-ipc";
 export { openStore, store } from "./client";
 export type { Store } from "./client";
 export { appState, instances, settings, sitePermissions } from "./schema";

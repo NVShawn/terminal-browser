@@ -122,6 +122,7 @@ import type { Tab } from "./tabs";
 
 export interface SessionContext {
   tty?: string;
+  stream?: { socket: string; cols: number; rows: number };
   key: string;
   argv: string[];
   env: NodeJS.ProcessEnv;
@@ -438,6 +439,7 @@ class Session {
     this.root = createRoot({
       name: "terminal-browser",
       tty: this.ctx.tty,
+      stream: this.ctx.stream,
       sessionEnv: {
         ...this.ctx.env,
         ...renderEnv((key) => this.settings.get(key)),

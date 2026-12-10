@@ -2,7 +2,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
+import type net from "node:net";
+import { connectLocal, CDP_SOCKET } from "shared";
+import { runWindowsCdp } from "./windows-cdp";
+import { windowsTerminal } from "./windows-terminal";
+import type { WindowsTerminal } from "./windows-terminal";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -122,16 +126,12 @@ function browserLaunchCommand(argv: string[]): { command: string[]; cwd: string;
   ensureDataDir();
   fs.mkdirSync(LOGS_DIR, { recursive: true });
   const log = path.join(LOGS_DIR, "stderr.log");
-  const quoted = [electron, main, ...argv]
-    .map((arg) => `'${arg.replaceAll("'", `'\\''`)}'`)
-    .join(" ");
-  const line = `exec ${quoted} 2>>'${log.replaceAll("'", `'\\''`)}'`;
-  return { command: ["/bin/sh", "-c", line], cwd: browserDir, log };
+  return { command: [electron, main, ...argv], cwd: browserDir, log };
 }
 
 function clientLaunchCommand(argv: string[]): string[] {
   const runner = DIST_ROOT
-    ? [path.join(DIST_ROOT, "bin", "terminal-browser")]
+    ? [path.join(DIST_ROOT, "bin", process.platform === "win32" ? "terminal-browser.exe" : "terminal-browser")]
     : [process.execPath, path.resolve(__dirname, "main.js")];
   return [...runner, "open", ...argv];
 }
@@ -142,6 +142,7 @@ function resumeCommand(): string[] {
 }
 
 function ownTtyPath(): string | null {
+  if (process.platform === "win32") return process.env.REX_BLOCK ?? null;
   try {
     const out = execFileSync("tty", {
       stdio: ["inherit", "pipe", "ignore"],
@@ -154,8 +155,9 @@ function ownTtyPath(): string | null {
 }
 
 function interactiveTty(): string | null {
+  if (process.platform === "win32" && process.env.TERMINAL_BROWSER_WIN_CONSOLE) return ownTtyPath() ?? "windows-console";
   if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
-  return ownTtyPath();
+  return process.platform === "win32" ? (ownTtyPath() ?? "windows-console") : ownTtyPath();
 }
 
 function browserBuildStamp(): string {
@@ -169,12 +171,8 @@ function browserBuildStamp(): string {
 }
 
 function connectDaemon(): Promise<net.Socket> {
-  return new Promise((resolve, reject) => {
-    ensureSocketsDir();
-    const socket = net.connect(DAEMON_SOCKET);
-    socket.once("connect", () => resolve(socket));
-    socket.once("error", reject);
-  });
+  ensureSocketsDir();
+  return connectLocal(DAEMON_SOCKET);
 }
 
 const DAEMON_START_LIMIT_MS = 120_000;
@@ -195,14 +193,26 @@ function fileSize(file: string): number {
 }
 
 function spawnDaemon(): StartingDaemon {
-  const { command, cwd, log } = browserLaunchCommand(["--daemon"]);
+  let { command, cwd, log } = browserLaunchCommand(["--daemon"]);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("PIXEL_") || PASSED_TO_DAEMON.has(key) || key.startsWith("PIXEL_VERIFY_DAMAGE")),
   );
   env.NODE_ENV ??= "production";
   delete env.OSC7577_TOKEN;
+  delete env.TERMINAL_BROWSER_WIN_CONSOLE;
+  if (process.platform === "win32" && env.TERMINAL_BROWSER_WINDOWS_CDP_PREVIEW !== "1") {
+    const electron = command[0];
+    command = [electron, path.resolve(__dirname, "main.js"), "--windows-cdp-broker", ...command];
+    env.ELECTRON_RUN_AS_NODE = "1";
+  }
   const logStart = fileSize(log);
-  const child = spawn(command[0], command.slice(1), { cwd, detached: true, stdio: "ignore", env });
+  const fd = fs.openSync(log, "a");
+  let child: ChildProcess;
+  try {
+    child = spawn(command[0], command.slice(1), { cwd, detached: true, stdio: ["ignore", "ignore", fd], env, windowsHide: true });
+  } finally {
+    fs.closeSync(fd);
+  }
   child.unref();
   const daemon: StartingDaemon = { child, log, logStart, exit: null };
   child.once("error", (error) => {
@@ -287,10 +297,11 @@ function nextReply(socket: net.Socket, onLine: (reply: DaemonReply) => void): vo
 }
 
 
-async function openSession(argv: string[], tty: string): Promise<{ socket: net.Socket; reply: DaemonReply }> {
+async function openSession(argv: string[], tty: string, bridge?: WindowsTerminal): Promise<{ socket: net.Socket; reply: DaemonReply }> {
   const payload = {
     cmd: "open",
     tty,
+    stream: bridge && { socket: bridge.socket, cols: bridge.cols, rows: bridge.rows },
     argv,
     env: process.env,
     cwd: process.cwd(),
@@ -308,6 +319,7 @@ async function openSession(argv: string[], tty: string): Promise<{ socket: net.S
         reject(new Error("daemon closed the connection"));
       });
       socket.write(`${JSON.stringify(build ? { ...payload, build } : payload)}\n`);
+      socket.resume();
     });
   let socket = await daemonSocket();
   let reply = await ask(socket, browserBuildStamp());
@@ -370,6 +382,7 @@ async function shutdownDaemon(): Promise<number> {
     nextReply(socket!, settle);
     socket!.once("close", () => settle({ ok: true }));
     socket!.write('{"cmd":"shutdown"}\n');
+    socket!.resume();
   });
   socket.destroy();
   if (answer === null) {
@@ -391,18 +404,27 @@ async function kill(pid: number, why: string): Promise<number> {
 }
 
 async function attachHere(argv: string[]): Promise<never> {
-  const tty = process.env.PIXEL_TTY ?? ownTtyPath();
+  const tty = process.env.PIXEL_TTY ?? interactiveTty();
   if (!tty) throw new Error("not running on a tty");
-  const { socket, reply } = await openSession(argv, tty);
+  const bridge = process.platform === "win32" ? await windowsTerminal() : undefined;
+  const finish = (code: number): never => {
+    bridge?.close();
+    process.exit(code);
+  };
+  const { socket, reply } = await openSession(argv, tty, bridge).catch((error) => {
+    bridge?.close();
+    throw error;
+  });
   if (reply.ok === false || !reply.session) {
     socket.destroy();
+    bridge?.close();
     throw new Error(reply.error ?? "daemon refused the session");
   }
   nextReply(socket, (message) => {
-    if (message.event === "closed") process.exit(message.code ?? 0);
+    if (message.event === "closed") finish(message.code ?? 0);
   });
-  socket.on("close", () => process.exit(0));
-  socket.on("error", () => process.exit(1));
+  socket.on("close", () => finish(0));
+  socket.on("error", () => finish(1));
   process.on("SIGWINCH", () => {
     try {
       socket.write('{"cmd":"resize"}\n');
@@ -412,9 +434,9 @@ async function attachHere(argv: string[]): Promise<never> {
     try {
       socket.write('{"cmd":"close","terminalClosed":true}\n');
     } catch {
-      process.exit(0);
+      finish(0);
     }
-    setTimeout(() => process.exit(0), 2000);
+    setTimeout(() => finish(0), 2000);
   };
   process.on("SIGINT", requestClose);
   process.on("SIGTERM", requestClose);
@@ -764,6 +786,9 @@ function helpCommand(topic: string | undefined): number {
 
 async function main(): Promise<number> {
   const [command, ...args] = process.argv.slice(2);
+  if (command === "--windows-cdp-broker" && process.platform === "win32") {
+    return runWindowsCdp(CDP_SOCKET, args[0], args.slice(1));
+  }
   if (command === "--help" || command === "-h") {
     process.stdout.write(rootHelp());
     return 0;
