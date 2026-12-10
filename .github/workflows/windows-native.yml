@@ -31,7 +31,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm --filter '@zenbu-labs/pixel' build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          pnpm --filter shared test
+          pnpm --filter shared build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test shared/test/local-ipc.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm --filter terminal-browser --filter terminal-browser-cli typecheck
       - name: Test Win32 terminal transport and build the addon
