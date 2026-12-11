@@ -12,10 +12,12 @@
   "dependencies": {
     "@zenbu-labs/pixel": "workspace:*",
     "shared": "workspace:*",
+    "ws": "8.18.3",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/ws": "8.18.1",
     "typescript": "^5.5.0"
   }
 }

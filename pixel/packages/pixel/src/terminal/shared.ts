@@ -48,6 +48,7 @@ export function adjacentPane(
 }
 
 export function callerTty(): CallerTty {
+  if (process.platform === "win32") return { path: process.env.REX_BLOCK ?? null, denied: false };
   let pid = process.pid;
   for (let hops = 0; hops < 30 && pid > 1; hops++) {
     let out: string;

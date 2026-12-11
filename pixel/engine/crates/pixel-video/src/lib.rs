@@ -4,8 +4,25 @@ mod hub;
 mod rotate;
 mod still;
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-compile_error!("pixel-video plays video on macOS (AVFoundation) and Linux (openh264, in process) only");
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+compile_error!("unsupported pixel-video platform");
+
+#[cfg(windows)]
+mod platform {
+    use super::{Info, Path, Player, Still};
+
+    pub type Frames = std::iter::Empty<Result<(f64, Still), String>>;
+
+    fn unavailable<T>() -> Result<T, String> {
+        Err("Pixel's native video decoder is not available on Windows".into())
+    }
+
+    pub fn open(_: &Path) -> Result<Box<dyn Player>, String> { unavailable() }
+    pub fn info(_: &Path) -> Result<Info, String> { unavailable() }
+    pub fn still(_: &Path, _: f64, _: u32, _: u32, _: bool) -> Result<Still, String> { unavailable() }
+    pub fn frames(_: &Path, _: f64) -> Result<Frames, String> { unavailable() }
+    pub fn frame_times(_: &Path) -> Result<Vec<f64>, String> { unavailable() }
+}
 
 #[cfg(target_os = "macos")]
 mod avfoundation;

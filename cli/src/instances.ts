@@ -51,14 +51,13 @@ export function locate(
 ): Browser[] {
   return records.map((record) => {
     const said = answers.get(recordKey(record));
-    const claimed = said?.terminal === terminalName ? said : null;
-    const pane = claimed?.pane ?? null;
-    const paneTab = claimed?.tab ?? null;
+    const pane = said?.pane ?? null;
+    const paneTab = said?.tab ?? null;
     return {
       ...record,
       pane,
       paneTab,
-      inCurrentTab: !!paneTab && !!current && paneTab === current.tab,
+      inCurrentTab: said?.terminal === terminalName && !!paneTab && !!current && paneTab === current.tab,
     };
   });
 }

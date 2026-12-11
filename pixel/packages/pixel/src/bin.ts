@@ -75,7 +75,7 @@ function electronBinary(): string {
   }
   return process.platform === "darwin"
     ? path.join(dist, "Electron.app", "Contents", "MacOS", "pixel")
-    : path.join(dist, "pixel");
+    : path.join(dist, process.platform === "win32" ? "pixel.exe" : "pixel");
 }
 
 function logFile(appDir: string): string {

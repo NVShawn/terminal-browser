@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import net from "node:net";
+import type net from "node:net";
 import path from "node:path";
 
 import { callerTty } from "@zenbu-labs/pixel/terminal";
@@ -7,7 +7,7 @@ import { removeInstance, upsertInstance } from "shared";
 import type { InstanceRow } from "shared";
 
 import type { WebViewState } from "@zenbu-labs/pixel";
-import { INSTANCES_DIR, ensureSocketsDir } from "shared";
+import { INSTANCES_DIR, ensureSocketsDir, listenLocal, localServer, removeLocal } from "shared";
 import { BROWSING_DATA_KINDS, isBrowsingDataKind } from "./session/browsing-data";
 import type { BrowsingDataKind } from "./session/browsing-data";
 
@@ -59,10 +59,10 @@ export class Registry {
     this.socketPath = path.join(INSTANCES_DIR, `${host.key}.sock`);
     ensureSocketsDir();
     fs.mkdirSync(INSTANCES_DIR, { recursive: true });
-    fs.rmSync(this.socketPath, { force: true });
-    this.server = net.createServer((connection) => this.serve(connection));
+    removeLocal(this.socketPath);
+    this.server = localServer((connection) => this.serve(connection));
     this.server.on("error", () => {});
-    this.server.listen(this.socketPath);
+    listenLocal(this.server, this.socketPath);
     this.write();
   }
 
@@ -97,7 +97,7 @@ export class Registry {
     this.server?.close();
     this.server = null;
     void removeInstance(this.host.key).catch(() => {});
-    fs.rmSync(this.socketPath, { force: true });
+    removeLocal(this.socketPath);
   }
 
   private write() {

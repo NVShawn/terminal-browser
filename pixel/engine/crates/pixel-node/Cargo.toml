@@ -8,6 +8,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+same-file = "1"
 pixel-core = { workspace = true }
 pixel-terminal = { workspace = true }
 pixel-raster = { workspace = true }

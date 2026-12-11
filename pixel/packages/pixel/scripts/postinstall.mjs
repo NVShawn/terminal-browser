@@ -18,6 +18,7 @@ const platforms = {
   "darwin-x64": "darwin-x64",
   "linux-x64": "linux-x64",
   "linux-arm64": "linux-arm64",
+  "win32-x64": "win32-x64",
 };
 const platform = platforms[`${process.platform}-${process.arch}`];
 if (!platform) {
@@ -148,7 +149,11 @@ try {
   fs.writeFileSync(zip, bytes);
   const unpacked = path.join(tmp, "app");
   fs.mkdirSync(unpacked);
-  execFileSync("unzip", ["-q", zip, "-d", unpacked], { stdio: "inherit" });
+  if (process.platform === "win32") {
+    execFileSync("tar.exe", ["-xf", zip, "-C", unpacked], { stdio: "inherit" });
+  } else {
+    execFileSync("unzip", ["-q", zip, "-d", unpacked], { stdio: "inherit" });
+  }
   const stamped = fs.readFileSync(path.join(unpacked, "version"), "utf8").trim();
   if (stamped !== version) {
     throw new Error(`fetched electron stamps itself ${stamped}, expected ${version}`);

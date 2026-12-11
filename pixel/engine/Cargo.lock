@@ -1077,6 +1077,7 @@ dependencies = [
  "pixel-video",
  "png",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "tiny-skia",

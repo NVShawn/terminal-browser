@@ -6,7 +6,7 @@ pub type Face = ttf_parser::Face<'static>;
 
 #[derive(Clone)]
 enum FaceIn {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     Index(u32),
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     PostScriptName(String),
@@ -83,6 +83,7 @@ fn postscript_name(face: &Face) -> Option<String> {
         })
 }
 
+#[cfg(unix)]
 // Font files stay mapped for the life of the process; the system shares their pages
 // with every other app, so even large emoji and CJK collections cost little memory.
 #[allow(unsafe_code)]
@@ -106,6 +107,12 @@ fn map_file(path: &Path) -> Option<&'static [u8]> {
     .ok()?;
     // SAFETY: the mapping is `len` bytes long and is never unmapped.
     Some(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })
+}
+
+#[cfg(not(unix))]
+fn map_file(path: &Path) -> Option<&'static [u8]> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(Box::leak(bytes.into_boxed_slice()))
 }
 
 pub fn advance(ch: char, px: f32) -> Option<f32> {
@@ -305,7 +312,15 @@ fn fontconfig_match(ch: char) -> Option<(PathBuf, FaceIn)> {
     ))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn candidates(_: char) -> impl Iterator<Item = (PathBuf, FaceIn)> {
+    let fonts = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("Fonts"));
+    ["seguiemj.ttf", "segoeui.ttf", "seguisym.ttf", "msyh.ttc", "msgothic.ttc"]
+        .into_iter()
+        .filter_map(move |name| Some((fonts.as_ref()?.join(name), FaceIn::Index(0))))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn candidates(_: char) -> std::iter::Empty<(PathBuf, FaceIn)> {
     std::iter::empty()
 }

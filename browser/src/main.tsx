@@ -72,7 +72,8 @@ function freePort(): Promise<number> {
 
 
 void (async () => {
-  const cdpPort = await freePort().catch(() => null);
+  const allowTcpCdp = process.platform !== "win32";
+  const cdpPort = allowTcpCdp ? await freePort().catch(() => null) : null;
   if (cdpPort != null) app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
   await app.whenReady();
   appLog(

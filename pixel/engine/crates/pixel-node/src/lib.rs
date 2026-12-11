@@ -2,6 +2,7 @@ mod capture;
 #[cfg(target_os = "macos")]
 mod iosurface;
 mod record;
+#[cfg(unix)]
 mod shm;
 mod surface;
 mod terminal_ops;
@@ -276,6 +277,7 @@ fn ingest_frame(engine: &mut Engine, frame: &surface::SurfaceFrame) -> std::resu
                 locked.stride,
             )
         }
+        #[cfg(unix)]
         SurfacePixels::Shm(surface) => {
             let len = surface.stride * surface.height as usize;
             ingest_pixels(
@@ -859,6 +861,7 @@ impl PixelEngine {
     }
 }
 
+#[cfg(unix)]
 #[napi]
 impl PixelEngine {
     #[napi]

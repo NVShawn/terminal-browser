@@ -14,7 +14,7 @@ execFileSync("cargo", ["build", "-p", "pixel-node", ...(release ? ["--release"] 
 });
 
 const targetDir = process.env.CARGO_TARGET_DIR ?? path.join(engineDir, "target");
-const library = process.platform === "darwin" ? "libpixel_node.dylib" : "libpixel_node.so";
+const library = { darwin: "libpixel_node.dylib", win32: "pixel_node.dll" }[process.platform] ?? "libpixel_node.so";
 const built = path.join(targetDir, release ? "release" : "debug", library);
 
 fs.mkdirSync(outDir, { recursive: true });

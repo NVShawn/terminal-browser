@@ -37,7 +37,8 @@ function layoutRects(layout: RexLayout | undefined, into: PaneRect[] = []): Pane
 export const rex: Detect = (env, run) => {
   if (!env.REX_BLOCK && env.TERM_PROGRAM !== "rex") return null;
 
-  const bin = env.REX_BIN_DIR ? path.join(env.REX_BIN_DIR, "rex") : "rex";
+  const exe = process.platform === "win32" ? "rex.exe" : "rex";
+  const bin = env.REX_BIN_DIR ? path.join(env.REX_BIN_DIR, exe) : exe;
   const rex = (args: string[], input?: string) => run(bin, args, input);
 
   async function panes(): Promise<Pane[]> {
@@ -48,6 +49,7 @@ export const rex: Detect = (env, run) => {
   }
 
   async function ttyOf(block: string): Promise<string | null> {
+    if (process.platform === "win32") return block;
     const info = JSON.parse(await rex(["block", "call", "process", "--block", block])) as {
       child?: { pid: number };
     };
@@ -79,7 +81,11 @@ export const rex: Detect = (env, run) => {
 
   return {
     name: "rex",
-    getCurrentPane: () => paneById(panes, env.REX_BLOCK),
+    async getCurrentPane() {
+      if (process.platform !== "win32" || !env.REX_BLOCK) return paneById(panes, env.REX_BLOCK);
+      const { block } = JSON.parse(await rex(["block", "inspect", env.REX_BLOCK, "--json"])) as { block: RexBlock };
+      return { id: block.block_id, tab: block.window_id };
+    },
     listPanes,
     neighbor,
     async sendText(pane, text) {
@@ -93,7 +99,8 @@ export const rex: Detect = (env, run) => {
       await rex(["focus", pane]);
     },
     async split({ from, direction, command, size }) {
-      const created = (await rex(["split", "--block", from.id, "--split", SPLIT_DIRECTION[direction], "--", ...command])).trim();
+      const shell = process.platform === "win32" ? ["--shell=none"] : [];
+      const created = (await rex(["split", "--block", from.id, "--split", SPLIT_DIRECTION[direction], ...shell, "--", ...command])).trim();
       if (!size || !created || !env.REX_SESSION) return;
       const newBlockFirst = direction === "left" || direction === "up";
       await rex([

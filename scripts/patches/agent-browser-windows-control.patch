@@ -1,0 +1,239 @@
+diff --git a/cli/src/connection.rs b/cli/src/connection.rs
+index 8d5f66a..3b9a303 100644
+--- a/cli/src/connection.rs
++++ b/cli/src/connection.rs
+@@ -414,6 +414,7 @@ pub fn daemon_ready(session: &str) -> bool {
+             &format!("127.0.0.1:{}", port).parse().unwrap(),
+             Duration::from_millis(50),
+         )
++        .and_then(|mut stream| crate::windows_control::authenticate_client(&mut stream))
+         .is_ok()
+     }
+ }
+@@ -1004,9 +1005,10 @@ fn connect(session: &str) -> Result<Connection, String> {
+     #[cfg(windows)]
+     {
+         let port = resolve_port(session);
+-        TcpStream::connect(format!("127.0.0.1:{}", port))
+-            .map(Connection::Tcp)
+-            .map_err(|e| format!("Failed to connect: {}", e))
++        let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
++            .map_err(|e| format!("Failed to connect: {}", e))?;
++        crate::windows_control::authenticate_client(&mut stream).map_err(|e| e.to_string())?;
++        Ok(Connection::Tcp(stream))
+     }
+ }
+ 
+diff --git a/cli/src/main.rs b/cli/src/main.rs
+index 9878fc1..cb2a1ca 100644
+--- a/cli/src/main.rs
++++ b/cli/src/main.rs
+@@ -16,6 +16,8 @@ mod skills;
+ mod test_utils;
+ mod upgrade;
+ mod validation;
++#[cfg(windows)]
++mod windows_control;
+ 
+ use serde_json::json;
+ use sha2::{Digest, Sha256};
+@@ -1343,6 +1345,12 @@ fn main() {
+         env::set_var("MSYS2_ARG_CONV_EXCL", "*");
+     }
+ 
++    #[cfg(windows)]
++    if env::args().nth(1).as_deref() == Some("--private-control-version") {
++        println!("agent-browser-private-control-v2");
++        return;
++    }
++
+     // Native daemon mode: when AGENT_BROWSER_DAEMON is set, run as the daemon process
+     if env::var("AGENT_BROWSER_DAEMON").is_ok() {
+         // Ignore SIGPIPE so the daemon isn't killed when the parent drops
+diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
+index 7342a11..75de1a6 100644
+--- a/cli/src/native/actions.rs
++++ b/cli/src/native/actions.rs
+@@ -2597,6 +2597,11 @@ pub async fn execute_command(cmd: &Value, state: &mut DaemonState) -> Value {
+         .unwrap_or("")
+         .to_string();
+ 
++    #[cfg(windows)]
++    if crate::windows_control::enabled() && matches!(action, "inspect" | "stream_enable") {
++        return error_response(&id, "Public transport is disabled in private control mode");
++    }
++
+     let cmd_start = std::time::Instant::now();
+ 
+     if let Err(err) = validate_restore_config_from_command(cmd) {
+diff --git a/cli/src/native/daemon.rs b/cli/src/native/daemon.rs
+index 28689d2..bb46092 100644
+--- a/cli/src/native/daemon.rs
++++ b/cli/src/native/daemon.rs
+@@ -100,27 +100,33 @@ pub async fn run_daemon(session: &str) {
+     let mut stream_client: Option<Arc<RwLock<Option<Arc<CdpClient>>>>> = None;
+     let mut stream_server_instance: Option<Arc<StreamServer>> = None;
+     let idle_activity = Arc::new(IdleActivity::new());
+-    let preferred_port = env::var("AGENT_BROWSER_STREAM_PORT")
+-        .ok()
+-        .and_then(|s| s.parse::<u16>().ok())
+-        .unwrap_or(0);
+-    match StreamServer::start_without_client(
+-        preferred_port,
+-        session.to_string(),
+-        true,
+-        idle_activity.clone(),
+-    )
+-    .await
+-    {
+-        Ok((stream_server, client_slot)) => {
+-            stream_client = Some(client_slot.clone());
+-            if let Err(e) = fs::write(&stream_path, stream_server.port().to_string()) {
+-                let _ = writeln!(std::io::stderr(), "Failed to write .stream file: {}", e);
++    #[cfg(windows)]
++    let side_channels_allowed = !crate::windows_control::enabled();
++    #[cfg(not(windows))]
++    let side_channels_allowed = true;
++    if side_channels_allowed {
++        let preferred_port = env::var("AGENT_BROWSER_STREAM_PORT")
++            .ok()
++            .and_then(|s| s.parse::<u16>().ok())
++            .unwrap_or(0);
++        match StreamServer::start_without_client(
++            preferred_port,
++            session.to_string(),
++            true,
++            idle_activity.clone(),
++        )
++        .await
++        {
++            Ok((stream_server, client_slot)) => {
++                stream_client = Some(client_slot.clone());
++                if let Err(e) = fs::write(&stream_path, stream_server.port().to_string()) {
++                    let _ = writeln!(std::io::stderr(), "Failed to write .stream file: {}", e);
++                }
++                stream_server_instance = Some(Arc::new(stream_server));
++            }
++            Err(e) => {
++                let _ = writeln!(std::io::stderr(), "Stream server failed to start: {}", e);
+             }
+-            stream_server_instance = Some(Arc::new(stream_server));
+-        }
+-        Err(e) => {
+-            let _ = writeln!(std::io::stderr(), "Stream server failed to start: {}", e);
+         }
+     }
+ 
+@@ -415,13 +421,15 @@ async fn run_socket_server(
+         tokio::select! {
+             accept_result = listener.accept() => {
+                 match accept_result {
+-                    Ok((stream, _)) => {
++                    Ok((mut stream, _)) => {
+                         let state = state.clone();
+                         let idle_activity = idle_activity.clone();
+                         let sf = stream_file.clone();
+                         let cn = close_notify.clone();
+                         tokio::spawn(async move {
+-                            handle_connection(stream, state, idle_activity, sf, cn).await;
++                            if crate::windows_control::authenticate_server(&mut stream).await.is_ok() {
++                                handle_connection(stream, state, idle_activity, sf, cn).await;
++                            }
+                         });
+                     }
+                     Err(e) => {
+diff --git a/cli/src/windows_control.rs b/cli/src/windows_control.rs
+new file mode 100644
+index 0000000..683c926
+--- /dev/null
++++ b/cli/src/windows_control.rs
+@@ -0,0 +1,89 @@
++use hmac::{Hmac, Mac};
++use sha2::Sha256;
++use std::io::{self, Read, Write};
++use std::net::TcpStream;
++use std::time::Duration;
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++const TIMEOUT: Duration = Duration::from_secs(3);
++const ENV: &str = "AGENT_BROWSER_PRIVATE_CONTROL_KEY";
++
++pub(crate) fn enabled() -> bool {
++    std::env::var_os(ENV).is_some()
++}
++
++fn credential() -> io::Result<Option<[u8; 32]>> {
++    let Some(file) = std::env::var_os(ENV) else {
++        return Ok(None);
++    };
++    std::fs::read(file)?
++        .try_into()
++        .map(Some)
++        .map_err(|_| invalid())
++}
++
++fn invalid() -> io::Error {
++    io::Error::new(
++        io::ErrorKind::PermissionDenied,
++        "Agent daemon authentication failed",
++    )
++}
++
++fn challenge() -> io::Result<[u8; 32]> {
++    let mut bytes = [0; 32];
++    getrandom::getrandom(&mut bytes).map_err(|_| io::Error::other("random data unavailable"))?;
++    Ok(bytes)
++}
++
++fn signature(key: &[u8], role: &[u8], challenge: &[u8]) -> Hmac<Sha256> {
++    let mut hmac = Hmac::<Sha256>::new_from_slice(key).expect("valid key");
++    hmac.update(b"agent-browser-private-control-v1/");
++    hmac.update(role);
++    hmac.update(challenge);
++    hmac
++}
++
++pub(crate) fn authenticate_client(stream: &mut TcpStream) -> io::Result<()> {
++    let Some(key) = credential()? else {
++        return Ok(());
++    };
++    stream.set_read_timeout(Some(TIMEOUT))?;
++    stream.set_write_timeout(Some(TIMEOUT))?;
++    let request = challenge()?;
++    stream.write_all(&request)?;
++    let mut response = [0; 64];
++    stream.read_exact(&mut response)?;
++    signature(&key, b"server", &request)
++        .verify_slice(&response[32..])
++        .map_err(|_| invalid())?;
++    stream.write_all(
++        &signature(&key, b"client", &response[..32])
++            .finalize()
++            .into_bytes(),
++    )?;
++    stream.set_read_timeout(None)?;
++    stream.set_write_timeout(None)?;
++    Ok(())
++}
++
++pub(crate) async fn authenticate_server(stream: &mut tokio::net::TcpStream) -> io::Result<()> {
++    let Some(key) = credential()? else {
++        return Ok(());
++    };
++    tokio::time::timeout(TIMEOUT, async {
++        let mut request = [0; 32];
++        stream.read_exact(&mut request).await?;
++        let response = challenge()?;
++        stream.write_all(&response).await?;
++        stream
++            .write_all(&signature(&key, b"server", &request).finalize().into_bytes())
++            .await?;
++        let mut proof = [0; 32];
++        stream.read_exact(&mut proof).await?;
++        signature(&key, b"client", &response)
++            .verify_slice(&proof)
++            .map_err(|_| invalid())
++    })
++    .await
++    .map_err(|_| invalid())?
++}

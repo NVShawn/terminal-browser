@@ -1,12 +1,15 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use crate::{FrameTransport, Kitty, fill_shm, open_shm};
+use crate::{FrameTransport, Kitty};
+#[cfg(unix)]
+use crate::{fill_shm, open_shm};
 
 const HANDOFF_STALE_AFTER: Duration = Duration::from_secs(3);
 const HANDOFF_MAX_PENDING: usize = 4096;
 
 pub(super) enum Payload {
+    #[cfg(unix)]
     Shm(String),
     File(std::path::PathBuf),
 }
@@ -14,6 +17,7 @@ pub(super) enum Payload {
 impl Payload {
     fn remove(self) {
         match self {
+            #[cfg(unix)]
             Payload::Shm(name) => {
                 let _ = rustix::shm::unlink(&name);
             }
@@ -64,10 +68,12 @@ impl Payloads {
 }
 
 impl Kitty {
+    #[cfg(unix)]
     pub(super) fn shm_name(&self, seq: u64) -> String {
         format!("/px-{}-{}-{seq}", std::process::id(), self.terminal_id)
     }
 
+    #[cfg(unix)]
     pub(super) fn shm_probe_name(&self) -> String {
         format!("/px-{}-{}-probe", std::process::id(), self.terminal_id)
     }
@@ -80,6 +86,7 @@ impl Kitty {
         ))
     }
 
+    #[cfg(unix)]
     fn hand_off_shm_with(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> io::Result<String> {
         self.payload_bytes += len;
         let prefix = self.shm_name(0);
@@ -111,6 +118,11 @@ impl Kitty {
         })?;
         self.payloads.track(Payload::Shm(name.clone()));
         Ok(name)
+    }
+
+    #[cfg(not(unix))]
+    fn hand_off_shm_with(&mut self, _: usize, _: impl FnOnce(&mut [u8])) -> io::Result<String> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
     pub(crate) fn hand_off_shm(&mut self, data: &[u8]) -> io::Result<String> {
@@ -154,8 +166,12 @@ impl Kitty {
         }
     }
 
-    pub(crate) fn has_ready_payload(&self, medium: crate::kitty::Medium, len: usize) -> bool {
-        medium != crate::kitty::Medium::Shared || self.shm_pool.as_ref().is_some_and(|pool| pool.has_ready(len))
+    pub(crate) fn has_ready_payload(&self, medium: crate::kitty::Medium, _len: usize) -> bool {
+        if medium != crate::kitty::Medium::Shared { return true; }
+        #[cfg(unix)]
+        { self.shm_pool.as_ref().is_some_and(|pool| pool.has_ready(_len)) }
+        #[cfg(not(unix))]
+        { false }
     }
 
     pub(crate) fn hand_off_frame(&mut self, pixels: &[u8]) -> io::Result<Option<(crate::kitty::Medium, String)>> {

@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -436,7 +439,19 @@ impl Segment {
             return Ok(());
         }
         self.compressed.resize(meta.len as usize, 0);
+        #[cfg(unix)]
         self.seg.read_exact_at(&mut self.compressed, meta.offset)?;
+        #[cfg(windows)]
+        {
+            let mut remaining = self.compressed.as_mut_slice();
+            let mut offset = meta.offset;
+            while !remaining.is_empty() {
+                let n = self.seg.seek_read(remaining, offset)?;
+                if n == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+                remaining = &mut remaining[n..];
+                offset += n as u64;
+            }
+        }
         self.rows.resize(expected, 0);
         let written = lz4_flex::block::decompress_into(&self.compressed, &mut self.rows)
             .map_err(io::Error::other)?;

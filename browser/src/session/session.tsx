@@ -122,6 +122,7 @@ import type { Tab } from "./tabs";
 
 export interface SessionContext {
   tty?: string;
+  stream?: { socket: string; cols: number; rows: number };
   key: string;
   argv: string[];
   env: NodeJS.ProcessEnv;
@@ -438,6 +439,7 @@ class Session {
     this.root = createRoot({
       name: "terminal-browser",
       tty: this.ctx.tty,
+      stream: this.ctx.stream,
       sessionEnv: {
         ...this.ctx.env,
         ...renderEnv((key) => this.settings.get(key)),
@@ -511,6 +513,9 @@ class Session {
     this.registry.setCdpPort(this.ctx.cdpPort);
     void this.findOwnPane();
     this.render();
+    if (process.platform === "win32" && this.ctx.stream && this.ctx.env.REX_BLOCK) {
+      this.root.setStatus({ id: "browser", app: "terminal-browser", state: "idle" });
+    }
   }
 
   private findOwnPane(): Promise<Pane | null> {

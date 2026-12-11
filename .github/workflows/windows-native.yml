@@ -1,0 +1,69 @@
+name: Windows native checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  private-agent:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the pinned agent with private Windows control
+        run: ./scripts/build-agent-browser-windows.ps1 -SourceDir "$env:RUNNER_TEMP/agent-src" -OutDir "$env:RUNNER_TEMP/private-agent" -DebugBuild
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and check TypeScript
+        env:
+          PIXEL_SKIP_DOWNLOAD: '1'
+        run: |
+          node pixel/packages/pixel/scripts/postinstall.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm --filter '@zenbu-labs/pixel' build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm --filter shared build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test shared/test/local-ipc.test.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm --filter terminal-browser --filter terminal-browser-cli typecheck
+      - name: Test Win32 terminal transport and build the addon
+        working-directory: pixel/engine
+        run: |
+          cargo test --locked -p pixel-terminal -p pixel-kitty
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked -p pixel-node
+      - name: Verify Electron loads the addon and paints an offscreen frame
+        run: |
+          $electronVersion = (Get-Content pixel/packages/pixel/package.json -Raw | ConvertFrom-Json).config.electron
+          $testRuntime = Join-Path $env:RUNNER_TEMP 'electron-smoke'
+          New-Item -ItemType Directory -Force $testRuntime | Out-Null
+          $asset = "electron-v$electronVersion-win32-x64.zip"
+          $base = "https://github.com/electron/electron/releases/download/v$electronVersion"
+          $zip = Join-Path $testRuntime $asset
+          $sums = Join-Path $testRuntime 'SHASUMS256.txt'
+          curl.exe -fsSL --retry 3 "$base/$asset" -o $zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          curl.exe -fsSL --retry 3 "$base/SHASUMS256.txt" -o $sums
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $line = Get-Content -LiteralPath $sums | Where-Object { $_.EndsWith("*$asset") -or $_.EndsWith(" $asset") }
+          if (!$line -or (Get-FileHash -LiteralPath $zip).Hash -ne ($line -split '\s+')[0]) {
+            throw "Failed to verify the stock Electron archive: $asset"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $testRuntime
+          $addon = Join-Path $env:RUNNER_TEMP 'pixel.node'
+          Copy-Item pixel/engine/target/debug/pixel_node.dll $addon
+          $probe = Join-Path $PWD 'pixel/electron/scripts/smoke-offscreen.cjs'
+          $electron = Join-Path $testRuntime 'electron.exe'
+          $result = Start-Process $electron -NoNewWindow -Wait -PassThru -ArgumentList "`"$probe`" --stock --addon=`"$addon`""
+          if ($result.ExitCode) { exit $result.ExitCode }
+          node pixel/electron/scripts/smoke-cdp-pipe.cjs $electron

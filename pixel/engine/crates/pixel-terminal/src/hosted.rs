@@ -1,5 +1,8 @@
+#[cfg(unix)]
 use std::io::{self, BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -9,6 +12,7 @@ use crate::terminal::{
     HostColors, WindowSize,
 };
 
+#[cfg(unix)]
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct HostState {
@@ -21,12 +25,14 @@ pub(crate) struct HostState {
     pub(crate) transport: Option<String>,
 }
 
+#[cfg(unix)]
 pub(crate) struct Joined {
     pub(crate) stream: UnixStream,
     pub(crate) state: HostState,
     pub(crate) pending: Vec<u8>,
 }
 
+#[cfg(unix)]
 pub(crate) fn join(socket: &str, pane: &str, name: &str) -> io::Result<Joined> {
     let stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(INIT_TIMEOUT))?;
@@ -71,6 +77,7 @@ pub(crate) fn join(socket: &str, pane: &str, name: &str) -> io::Result<Joined> {
     })
 }
 
+#[cfg(unix)]
 pub(crate) fn send(stream: &mut UnixStream, message: &Value) -> io::Result<()> {
     let mut line = message.to_string();
     line.push('\n');
@@ -279,6 +286,7 @@ fn colors_from(value: &Value) -> HostColors {
     colors
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;

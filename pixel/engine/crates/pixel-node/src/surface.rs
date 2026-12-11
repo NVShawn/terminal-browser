@@ -9,6 +9,7 @@ use pixel_core::surfaces::{Rect, ScrollTree};
 pub enum SurfacePixels {
     #[cfg(target_os = "macos")]
     IoSurface(crate::iosurface::RetainedSurface),
+    #[cfg(unix)]
     Shm(crate::shm::ShmSurface),
     Owned {
         bgra: Vec<u8>,

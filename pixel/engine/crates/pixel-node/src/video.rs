@@ -1,9 +1,9 @@
-use std::fs::{DirBuilder, OpenOptions};
-use std::io::{BufWriter, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::{fs::{DirBuilder, OpenOptions}, io::{BufWriter, Read}, os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use napi::bindgen_prelude::*;
@@ -62,8 +62,10 @@ fn spawn_promise(env: Env, work: impl FnOnce() -> std::result::Result<String, St
     Ok(promise)
 }
 
+#[cfg(unix)]
 static STILLS: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
 
+#[cfg(unix)]
 fn stills_dir() -> std::result::Result<&'static Path, String> {
     let dir = STILLS.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("pixel-video-stills-{}", random_name()?));
@@ -73,12 +75,14 @@ fn stills_dir() -> std::result::Result<&'static Path, String> {
     dir.as_deref().map_err(Clone::clone)
 }
 
+#[cfg(unix)]
 fn random_name() -> std::result::Result<String, String> {
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut bytes)).map_err(|error| error.to_string())?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+#[cfg(unix)]
 fn create_private_dir(dir: &Path) -> std::result::Result<(), String> {
     let describe = |error: std::io::Error| format!("{}: {error}", dir.display());
     DirBuilder::new().mode(0o700).create(dir).map_err(describe)?;
@@ -90,6 +94,7 @@ fn create_private_dir(dir: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn save_still(still: &pixel_video::Still) -> std::result::Result<PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let path = stills_dir()?.join(format!("still-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -101,6 +106,11 @@ fn save_still(still: &pixel_video::Still) -> std::result::Result<PathBuf, String
         .map_err(|error| format!("{}: {error}", path.display()))?;
     still.write_png(BufWriter::new(file))?;
     Ok(path)
+}
+
+#[cfg(windows)]
+fn save_still(_: &pixel_video::Still) -> std::result::Result<PathBuf, String> {
+    Err("Pixel's native video decoder is not available on Windows".into())
 }
 
 #[napi(ts_return_type = "Promise<string>")]
@@ -130,6 +140,7 @@ pub fn video_info(env: Env, path: String) -> Result<JsObject> {
 
 #[napi]
 pub fn remove_video_stills() {
+    #[cfg(unix)]
     if let Some(Ok(dir)) = STILLS.get() {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -188,6 +199,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn stills_go_in_a_private_folder_with_an_unguessable_name() {
         let still = pixel_video::Still { width: 2, height: 2, bgra: vec![255; 16] };
         let path = save_still(&still).unwrap();
@@ -201,6 +213,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_folder_that_already_exists_is_refused() {
         let existing = std::env::temp_dir().join(format!("pixel-video-stills-test-{}", std::process::id()));
         std::fs::create_dir_all(&existing).unwrap();

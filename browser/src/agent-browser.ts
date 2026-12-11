@@ -1,8 +1,9 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-import { SOCKETS_DIR, agentBrowserSession } from "shared";
+import { SOCKETS_DIR, agentBrowserSession, localControlKeyPath } from "shared";
 
 const STOP_GRACE_MS = 3000;
 
@@ -34,6 +35,19 @@ async function stopSession(session: string): Promise<void> {
     return;
   }
   if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === "win32") {
+    const root = process.env.TERMINAL_BROWSER_DIST_ROOT;
+    const executable = process.env.TERMINAL_BROWSER_AGENT ?? (root && path.join(root, "agent-browser", "bin", "agent-browser.exe"));
+    if (!executable || !fs.existsSync(executable)) return;
+    await new Promise<void>((resolve) => {
+      execFile(executable, ["--session", session, "close"], {
+        env: { ...process.env, AGENT_BROWSER_SOCKET_DIR: SOCKETS_DIR, AGENT_BROWSER_PRIVATE_CONTROL_KEY: localControlKeyPath() },
+        windowsHide: true,
+        timeout: STOP_GRACE_MS,
+      }, () => resolve());
+    });
+    return;
+  }
   if (!(await answers(path.join(SOCKETS_DIR, `${session}.sock`)))) return;
   if (!signal(pid, "SIGTERM")) return;
   const deadline = Date.now() + STOP_GRACE_MS;
