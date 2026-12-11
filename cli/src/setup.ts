@@ -18,6 +18,9 @@ interface Manifest {
 }
 
 function stateDir(): string {
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "State", "terminal-browser");
+  }
   const configured = process.env.XDG_STATE_HOME;
   const base = configured && path.isAbsolute(configured) ? configured : path.join(os.homedir(), ".local", "state");
   return path.join(base, "terminal-browser");
@@ -66,14 +69,15 @@ export function linkSkills(): SkillLinks {
   if (!manifest) return result;
 
   const wrote = new Set<string>();
+  const managed = new Set(recordedLinks());
   const place = (target: string, link: string): boolean => {
-    if (exists(link) && !isSymlink(link)) {
+    if (exists(link) && (!isSymlink(link) || (process.platform === "win32" && !managed.has(link)))) {
       result.left.push(link);
       return false;
     }
     fs.mkdirSync(path.dirname(link), { recursive: true });
     fs.rmSync(link, { force: true });
-    fs.symlinkSync(target, link);
+    fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : undefined);
     wrote.add(link);
     return true;
   };
@@ -95,7 +99,7 @@ export function linkSkills(): SkillLinks {
     const target = path.join(root, "skills", "default", skill);
     if (!fs.existsSync(target)) continue;
     const link = path.join(shared, skill);
-    if (exists(link) && !isSymlink(link)) {
+    if (process.platform !== "win32" && exists(link) && !isSymlink(link)) {
       fs.rmSync(path.join(link, "SKILL.md"), { force: true });
       try {
         fs.rmdirSync(link);
@@ -104,7 +108,7 @@ export function linkSkills(): SkillLinks {
     place(target, link);
   }
 
-  for (const link of recordedLinks()) {
+  for (const link of managed) {
     if (wrote.has(link) || !isSymlink(link)) continue;
     const target = fs.readlinkSync(link);
     if (target.startsWith(root + path.sep) || !fs.existsSync(target)) fs.rmSync(link, { force: true });
@@ -208,7 +212,7 @@ export function ensureSetup(): void {
   } catch {}
   try {
     if (!skillsDeclined()) linkSkills();
-    enableTerminalImages();
+    if (process.platform !== "win32") enableTerminalImages();
     markSetupDone();
   } catch {}
 }

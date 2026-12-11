@@ -21,13 +21,20 @@ curl -fsSL https://terminal-browser.sh/install | bash
 brew install terminal-browser
 ```
 
-### Windows
-To install on Windows you must be using WSL. Terminals with kitty graphics support are also very limited on Windows, the following are terminals I have tested that terminal-browser will work on inside Windows:
-- https://noctty.com/
- 
-```bash
-curl -fsSL https://terminal-browser.sh/install | bash
+### Native Windows x64 (Rex)
+
+The Unix curl installer does not install the native Windows build. Once a Windows
+bundle and its manifest have been built, install them from PowerShell:
+
+```powershell
+.\scripts\install-windows.ps1 -Archive .\terminal-browser-win32-x64.zip -Manifest .\manifest-win32-x64.json
 ```
+
+The default install directory is `%LOCALAPPDATA%\terminal-browser`. In a Rex pane,
+run `& "$env:LOCALAPPDATA\terminal-browser\bin\terminal-browser.exe" open <url>`.
+From another shell on the same Windows account, use `ls --all` to find the pane
+and `action --browser <key> -- snapshot` to inspect it. This route does not use
+WSL. Windows ARM64 and Windows terminals other than Rex are not covered by this build.
 
 ### Claude code plugin
 [Install instructions here](/claude-code-plugin/README.md)
