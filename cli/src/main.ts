@@ -206,12 +206,18 @@ function spawnDaemon(): StartingDaemon {
     env.ELECTRON_RUN_AS_NODE = "1";
   }
   const logStart = fileSize(log);
-  const fd = fs.openSync(log, "a");
   let child: ChildProcess;
-  try {
-    child = spawn(command[0], command.slice(1), { cwd, detached: true, stdio: ["ignore", "ignore", fd], env, windowsHide: true });
-  } finally {
-    fs.closeSync(fd);
+  if (process.platform === "win32") {
+    const fd = fs.openSync(log, "a");
+    try {
+      child = spawn(command[0], command.slice(1), { cwd, detached: true, stdio: ["ignore", "ignore", fd], env, windowsHide: true });
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else {
+    const quote = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
+    const line = `exec ${command.map(quote).join(" ")} 2>>${quote(log)}`;
+    child = spawn("/bin/sh", ["-c", line], { cwd, detached: true, stdio: "ignore", env });
   }
   child.unref();
   const daemon: StartingDaemon = { child, log, logStart, exit: null };

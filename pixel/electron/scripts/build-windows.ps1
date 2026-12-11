@@ -6,8 +6,11 @@ param(
     [Parameter(Mandatory)][string] $OutDir,
     [ValidateRange(1, 64)][int] $Jobs = 8,
     [switch] $SyncOnly,
-    [switch] $SkipSync
+    [switch] $SkipSync,
+    [switch] $Resume
 )
+
+if ($Resume -and $SyncOnly) { throw "Resume and SyncOnly cannot be combined." }
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -41,58 +44,67 @@ $env:PATH = "$depot;$env:PATH"
 $gclient = Join-Path $depot 'gclient.bat'
 Push-Location $checkout
 try {
-    if (!(Test-Path '.gclient')) {
-        Invoke-Tool $gclient @('config', '--name', 'src/electron', '--unmanaged', 'https://github.com/electron/electron')
-    }
-    if (!$SkipSync) {
-        Write-Host "== gclient sync v$Version =="
-        Invoke-Tool $gclient @('sync', '--force', '--with_branch_heads', '--with_tags', '--no-history', "-j$Jobs", '--revision', "src/electron@v$Version")
-    }
-    if ($SyncOnly) { return }
-
-    Push-Location (Join-Path $checkout 'src\electron')
-    try {
-        Invoke-Tool git.exe @('restore', '--source=HEAD', '--worktree', '--', '.')
-        foreach ($patch in (Get-ChildItem -LiteralPath $patches -Filter '*.patch' | Sort-Object Name)) {
-            $normalized = Join-Path $WorkDir $patch.Name
-            $contents = [IO.File]::ReadAllText($patch.FullName).Replace("`r`n", "`n")
-            foreach ($added in [regex]::Matches($contents, '(?m)^--- /dev/null\n\+\+\+ b/([^\n]+)$')) {
-                Invoke-Tool git.exe @('clean', '-f', '--', $added.Groups[1].Value)
-            }
-            [IO.File]::WriteAllText($normalized, $contents)
-            try { Invoke-Tool git.exe @('apply', '--ignore-space-change', $normalized) }
-            finally { Remove-Item -LiteralPath $normalized }
-        }
-        foreach ($patch in (git.exe ls-files --others --exclude-standard -- patches/chromium)) {
-            if ($patch.EndsWith('.patch')) {
-                $ErrorActionPreference = 'Continue'
-                try { git.exe -C .. apply --reverse --check --ignore-space-change "electron/$patch" 2>$null }
-                finally { $ErrorActionPreference = 'Stop' }
-                if ($LASTEXITCODE -ne 0) { Invoke-Tool git.exe @('-C', '..', 'apply', '--ignore-space-change', "electron/$patch") }
-            }
-        }
-        Invoke-Tool node.exe @('script/create-api-json.mjs')
-        Invoke-Tool '.\node_modules\.bin\electron-typescript-definitions.cmd' @('--api=electron-api.json', '--outDir=.')
-        Copy-Item electron.d.ts $OutDir -Force
-        Invoke-Tool git.exe @('pack-refs', '--all')
-    } finally { Pop-Location }
-
-    Set-Location (Join-Path $checkout 'src')
-    if (!(Test-Path 'electron\.git\packed-refs')) {
-        New-Item -ItemType File 'electron\.git\packed-refs' | Out-Null
-    }
     $build = 'out/win32-x64'
-    $argsFile = Join-Path $build 'args.gn'
-    New-Item -ItemType Directory -Force $build | Out-Null
-    @(
-        'import("//electron/build/args/release.gn")'
-        'use_remoteexec=false'
-        "override_electron_version=`"$Version`""
-        'symbol_level=0'
-        'target_cpu="x64"'
-    ) | Set-Content -Encoding ASCII -LiteralPath $argsFile
-    Write-Host '== gn gen =='
-    Invoke-Tool '.\buildtools\win\gn.exe' @('gen', $build)
+    if ($Resume) {
+        Set-Location (Join-Path $checkout 'src')
+        $argsFile = Join-Path $build 'args.gn'
+        if (!(Test-Path (Join-Path $build 'build.ninja')) -or !(Test-Path (Join-Path $OutDir 'electron.d.ts')) -or
+            !(Select-String -Quiet -SimpleMatch -Pattern "override_electron_version=`"$Version`"" -LiteralPath $argsFile)) {
+            throw 'Cannot resume: the prepared Windows build or matching version is missing.'
+        }
+    } else {
+        if (!(Test-Path '.gclient')) {
+            Invoke-Tool $gclient @('config', '--name', 'src/electron', '--unmanaged', 'https://github.com/electron/electron')
+        }
+        if (!$SkipSync) {
+            Write-Host "== gclient sync v$Version =="
+            Invoke-Tool $gclient @('sync', '--force', '--with_branch_heads', '--with_tags', '--no-history', "-j$Jobs", '--revision', "src/electron@v$Version")
+        }
+        if ($SyncOnly) { return }
+
+        Push-Location (Join-Path $checkout 'src\electron')
+        try {
+            Invoke-Tool git.exe @('restore', '--source=HEAD', '--worktree', '--', '.')
+            foreach ($patch in (Get-ChildItem -LiteralPath $patches -Filter '*.patch' | Sort-Object Name)) {
+                $normalized = Join-Path $WorkDir $patch.Name
+                $contents = [IO.File]::ReadAllText($patch.FullName).Replace("`r`n", "`n")
+                foreach ($added in [regex]::Matches($contents, '(?m)^--- /dev/null\n\+\+\+ b/([^\n]+)$')) {
+                    Invoke-Tool git.exe @('clean', '-f', '--', $added.Groups[1].Value)
+                }
+                [IO.File]::WriteAllText($normalized, $contents)
+                try { Invoke-Tool git.exe @('apply', '--ignore-space-change', $normalized) }
+                finally { Remove-Item -LiteralPath $normalized }
+            }
+            foreach ($patch in (git.exe ls-files --others --exclude-standard -- patches/chromium)) {
+                if ($patch.EndsWith('.patch')) {
+                    $ErrorActionPreference = 'Continue'
+                    try { git.exe -C .. apply --reverse --check --ignore-space-change "electron/$patch" 2>$null }
+                    finally { $ErrorActionPreference = 'Stop' }
+                    if ($LASTEXITCODE -ne 0) { Invoke-Tool git.exe @('-C', '..', 'apply', '--ignore-space-change', "electron/$patch") }
+                }
+            }
+            Invoke-Tool node.exe @('script/create-api-json.mjs')
+            Invoke-Tool '.\node_modules\.bin\electron-typescript-definitions.cmd' @('--api=electron-api.json', '--outDir=.')
+            Copy-Item electron.d.ts $OutDir -Force
+            Invoke-Tool git.exe @('pack-refs', '--all')
+        } finally { Pop-Location }
+
+        Set-Location (Join-Path $checkout 'src')
+        if (!(Test-Path 'electron\.git\packed-refs')) {
+            New-Item -ItemType File 'electron\.git\packed-refs' | Out-Null
+        }
+        $argsFile = Join-Path $build 'args.gn'
+        New-Item -ItemType Directory -Force $build | Out-Null
+        @(
+            'import("//electron/build/args/release.gn")'
+            'use_remoteexec=false'
+            "override_electron_version=`"$Version`""
+            'symbol_level=0'
+            'target_cpu="x64"'
+        ) | Set-Content -Encoding ASCII -LiteralPath $argsFile
+        Write-Host '== gn gen =='
+        Invoke-Tool '.\buildtools\win\gn.exe' @('gen', $build)
+    }
     Write-Host '== ninja =='
     Invoke-Tool '.\third_party\ninja\ninja.exe' @('-C', $build, '-j', "$Jobs", 'electron', 'electron:electron_dist_zip')
     $stage = Join-Path $WorkDir ('stage-' + [Guid]::NewGuid().ToString('N'))
